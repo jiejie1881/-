@@ -167,4 +167,9 @@ function formatUpdatedAt(value: string): string {
   color: #8993a4;
   font-size: 11px;
 }
+
+@media (min-width: 651px) and (max-width: 1050px) {
+  .conversation-panel__header { padding-inline: 8px; }
+  .conversation-panel__header :deep(.el-button) { padding-inline: 7px; }
+}
 </style>

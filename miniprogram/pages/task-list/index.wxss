@@ -1,1 +1,4 @@
 .task-title { font-size: 31rpx; font-weight: 650; }.detail { margin-top: 20rpx; color: #67768a; }
+
+.task-filters { display: flex; flex-wrap: wrap; gap: 10rpx; margin-bottom: 20rpx; }
+.task-filters button { margin: 0; }

@@ -83,7 +83,9 @@ export interface PersistedDispatchOrderDetail {
   delivery_status: 'PENDING' | 'ARRIVED' | 'SIGNED' | 'FAILED'
   receiver_name: string | null
   receiver_phone: string | null
+  arrived_at?: string | null
   signed_at: string | null
+  failure_reason?: string | null
   driver_remark: string | null
   proofs: DeliveryProof[]
 }
@@ -93,6 +95,7 @@ export interface PersistedDispatchOrder {
   actual_driver_id?: number | null
   driver_username?: string | null
   driver_name?: string | null
+  driver_location?: { latitude: string; longitude: string; recorded_at: string } | null
   vehicle: DispatchVehicle
   period: DeliveryPeriod
   trip_no: number

@@ -21,14 +21,15 @@ class Intent(str, Enum):
     KNOWLEDGE = 'KNOWLEDGE'
     COMPOSITE = 'COMPOSITE'
     WRITE = 'WRITE'
+    CREATE_DEMAND = 'CREATE_DEMAND'
     CLARIFY = 'CLARIFY'
 
 
 ROUTES = {
     Intent.VEHICLES: {'list_vehicles'},
     Intent.DRIVERS: {'list_drivers'},
-    Intent.DEMANDS: {'list_delivery_demands'},
-    Intent.TRANSPORT: {'list_transport_tasks','list_dispatch_plans','get_dispatch_plan_detail','validate_dispatch_plan'},
+    Intent.DEMANDS: {'list_delivery_demands','get_delivery_demand'},
+    Intent.TRANSPORT: {'list_transport_tasks','list_dispatch_plans','get_dispatch_plan_detail','validate_dispatch_plan','get_daily_exceptions'},
     Intent.ATTENDANCE: {'get_vehicle_attendance','list_drivers'},
     Intent.CAPACITY: {'list_delivery_demands','get_vehicle_attendance','list_drivers','analyze_capacity'},
     Intent.DISPATCH: {'list_delivery_demands','list_vehicles','get_vehicle_attendance','list_drivers',
@@ -39,6 +40,7 @@ ROUTES = {
     Intent.KNOWLEDGE: {'search_knowledge_base'},
     Intent.WRITE: {'list_dispatch_plans','get_dispatch_plan_detail','validate_dispatch_plan',
                   'move_delivery_demand','cancel_dispatch_plan'},
+    Intent.CREATE_DEMAND: {'propose_create_delivery_demand','create_delivery_demands','list_delivery_demands','get_delivery_demand'},
 }
 
 
@@ -48,14 +50,21 @@ def route_intent(text):
     This is not a claim of general NLP classification accuracy. Ambiguous short
     follow-ups receive the composite read catalogue and their owned history.
     """
+    # A create-demand request needs its own catalogue. The generic DEMANDS
+    # keyword ('需求') would otherwise route it to the read-only list tool,
+    # which cannot create anything and used to make the model answer
+    # "系统没有创建配送需求的工具".
+    if any(topic in text for topic in ('需求', '配送任务')) and any(
+            word in text for word in ('创建','新建','新增','录入','添加')):
+        return Intent.CREATE_DEMAND,[Intent.CREATE_DEMAND],set(ROUTES[Intent.CREATE_DEMAND])
     groups = [
         (Intent.VEHICLES, ('车辆','车子','车型')),
         (Intent.DRIVERS, ('司机','代班','请假')),
         (Intent.DEMANDS, ('需求','订单','货量')),
-        (Intent.TRANSPORT, ('运输任务','配送任务','方案详情')),
+        (Intent.TRANSPORT, ('运输任务','配送任务','方案详情','配送执行','签收','回单')),
         (Intent.ATTENDANCE, ('出勤','考勤')),
         (Intent.CAPACITY, ('运力','载重','装载','容量')),
-        (Intent.DISPATCH, ('调度','派车','候选方案','安排配送','生成方案','方案校验','能否发布')),
+        (Intent.DISPATCH, ('调度','派车','候选方案','安排配送','安排车辆','生成方案','方案校验','能否发布')),
         (Intent.EXCEPTIONS, ('异常','失败原因','未分配','工单')),
         (Intent.KNOWLEDGE, ('知识','规则','制度','操作手册','规范')),
     ]
@@ -76,6 +85,15 @@ def route_intent(text):
     tools-={'cancel_dispatch_plan','move_delivery_demand'}
     if any(w in text for w in ('取消方案','取消派车')):tools.add('cancel_dispatch_plan')
     if any(w in text for w in ('移动需求','修改方案')):tools.add('move_delivery_demand')
+    if any(word in text for word in ('确认发布', '正式发布', '发布方案', '发布派车方案')) and not any(
+            word in text for word in ('能否', '能不能', '查询', '是否已', '不要', '取消', '先不')):
+        return Intent.WRITE, [Intent.WRITE], {'publish_dispatch_plan'}
+    arrange_draft = '安排车辆' in text and '草稿' in text
+    if Intent.DISPATCH in found and (arrange_draft or any(word in text for word in ('生成', '创建草稿', '自动派车'))) and not any(
+            word in text for word in ('预览', '仅看', '不要', '先不')):
+        tools.add('generate_dispatch_draft')
+        if arrange_draft and set(found) <= {Intent.VEHICLES, Intent.DEMANDS, Intent.DISPATCH}:
+            return Intent.DISPATCH, [Intent.DISPATCH], tools
     return route, found, tools
 
 
@@ -181,6 +199,8 @@ class ExecutionEvent(Contract):
     tool: str | None = None
     status: str
     elapsed_ms: float = 0
+    timestamp: str | None = None
+    parameters: dict[str, str | int | bool] = Field(default_factory=dict)
     error_code: str | None = None
     input_fields: tuple[str,...] = ()
     output_fields: tuple[str,...] = ()
@@ -195,6 +215,9 @@ class ExecutionEvent(Contract):
 class ExecutionReport(Contract):
     execution_id: str
     conversation_id: int | None = None
+    trace_id: str | None = None
+    started_at: str | None = None
+    ended_at: str | None = None
     intent: str
     status: str
     current_node: str
@@ -210,3 +233,4 @@ class ExecutionReport(Contract):
     final_message: str | None = None
     write_outcome: Literal['CANCELLED_BEFORE_COMMIT','COMMITTED','COMPLETION_UNKNOWN'] | None = None
     capabilities: tuple[dict[str,Any],...] = ()
+    model_calls: tuple[dict[str, Any], ...] = ()

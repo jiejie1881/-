@@ -2,7 +2,8 @@
 // 避免把某位开发者的局域网地址或虚构的生产域名写进业务代码。
 const ACTIVE_ENV = 'dev'
 const ENVIRONMENTS = {
-  dev: { serverBaseUrl: 'http://127.0.0.1:62112' },
+  // 本机 Docker 演示栈：后端 127.0.0.1:8000 直接提供 /api/driver（司机端专用接口面）。
+  dev: { serverBaseUrl: 'http://127.0.0.1:8000' },
   lan: { serverBaseUrl: '' },
   prod: { serverBaseUrl: '' }
 }

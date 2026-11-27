@@ -13,12 +13,17 @@ from app.schemas.driver import (
     DeliveryStopSignRequest,
     DriverProfileResponse,
     DriverTaskDetailResponse,
+    DriverLocationInput,
+    DriverLocationResponse,
+    DriverRoadLegRequest,
+    DriverRoadLegResponse,
     DriverTaskPageResponse,
     DriverTaskStopResponse,
     DriverTaskSummaryResponse,
 )
 from app.services.auth_service import AuthService
 from app.services.delivery_stop_service import DeliveryStopService
+from app.services.driver_map_service import road_leg
 from app.services.driver_service import DriverService
 
 OperationKey = Annotated[str | None, Header(alias='Idempotency-Key',pattern='^[a-f0-9]{32}$')]
@@ -83,9 +88,23 @@ def list_task_history(
     )
 
 
+@tasks_router.put("/tasks/{task_id}/location", response_model=DriverLocationResponse)
+def share_task_location(task_id: int, data: DriverLocationInput, current_user: DriverUser, db: DbSession):
+    return DriverService(db).share_location(task_id, data, current_user)
+
+
 @tasks_router.get("/tasks/{task_id}", response_model=DriverTaskDetailResponse)
 def get_driver_task(task_id: int, current_user: DriverUser, db: DbSession):
     return DriverService(db).get_task(task_id, current_user)
+
+
+@tasks_router.post("/tasks/{task_id}/stops/{stop_id}/road-leg", response_model=DriverRoadLegResponse)
+def get_driver_road_leg(
+    task_id: int, stop_id: int, data: DriverRoadLegRequest, current_user: DriverUser, db: DbSession,
+):
+    task = DriverService(db).get_task(task_id, current_user)
+    db.rollback()  # The DTO is complete. Release the database transaction before external calls.
+    return road_leg(task, stop_id, data.position)
 
 
 @tasks_router.post("/tasks/{task_id}/start", response_model=DriverTaskDetailResponse)

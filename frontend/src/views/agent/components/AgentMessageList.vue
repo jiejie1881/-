@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { ChatDotRound, User } from '@element-plus/icons-vue'
-import { nextTick, ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 import type { AgentConversationMessage, AgentPendingAction } from '@/types/agent'
+import AgentReplyText from './AgentReplyText.vue'
 import AgentPendingActionCard from './AgentPendingActionCard.vue'
 
-defineProps<{
+const props = defineProps<{
   messages: AgentConversationMessage[]
   loading: boolean
   responding: boolean
+  liveQuestion?: string
+  liveAnswer?: string
+  hasOlder?: boolean
+  historyLoading?: boolean
   hasConversation: boolean
   pendingActions: AgentPendingAction[]
   actionLoadingId: number | null
@@ -18,11 +23,28 @@ defineProps<{
 defineEmits<{
   confirmAction: [action: AgentPendingAction]
   cancelAction: [action: AgentPendingAction]
+  loadOlder: []
+  requestPublish: [planId: number]
 }>()
 
 const scrollContainer = ref<HTMLElement | null>(null)
 
-async function scrollToBottom() {
+const followLatest = ref(true)
+function onScroll() {
+  const element = scrollContainer.value
+  if (element) followLatest.value = element.scrollHeight - element.scrollTop - element.clientHeight < 72
+}
+watch(() => props.messages[0]?.id, async (first, previous) => {
+  if (!first || !previous || first >= previous || !scrollContainer.value) return
+  const element = scrollContainer.value
+  const height = element.scrollHeight
+  await nextTick()
+  element.scrollTop += element.scrollHeight - height
+}, { flush: 'pre' })
+
+async function scrollToBottom(force = false) {
+  if (force) followLatest.value = true
+  if (!followLatest.value) return
   await nextTick()
   const element = scrollContainer.value
   if (element) element.scrollTop = element.scrollHeight
@@ -32,7 +54,7 @@ defineExpose({ scrollToBottom })
 </script>
 
 <template>
-  <div ref="scrollContainer" v-loading="loading" class="message-list">
+  <div ref="scrollContainer" v-loading="loading" class="message-list" @scroll.passive="onScroll">
     <div v-if="!loading && messages.length === 0 && !responding" class="message-list__empty">
       <div class="assistant-mark"><ChatDotRound /></div>
       <h2>{{ hasConversation ? '开始询问调度信息' : '开始一个新的智能调度会话' }}</h2>
@@ -46,6 +68,7 @@ defineExpose({ scrollToBottom })
     </div>
 
     <div v-else class="message-list__content">
+      <el-button v-if="hasOlder" text :loading="historyLoading" :disabled="responding" @click="$emit('loadOlder')">加载更早消息</el-button>
       <article
         v-for="message in messages"
         :key="message.id"
@@ -57,7 +80,10 @@ defineExpose({ scrollToBottom })
         </div>
         <div class="message-row__body">
           <span>{{ message.role === 'USER' ? '你' : '智能调度助手' }}</span>
-          <div class="message-bubble">{{ message.content }}</div>
+          <div class="message-bubble">
+            <AgentReplyText v-if="message.role === 'ASSISTANT'" :content="message.content" />
+            <template v-else>{{ message.content }}</template>
+          </div>
         </div>
       </article>
 
@@ -69,18 +95,21 @@ defineExpose({ scrollToBottom })
         :can-operate="canOperate"
         @confirm="$emit('confirmAction', $event)"
         @cancel="$emit('cancelAction', $event)"
+        @request-publish="$emit('requestPublish', $event)"
       />
 
-      <article v-if="responding" class="message-row is-assistant">
+      <article v-if="responding && liveQuestion" class="message-row is-user">
+        <div class="message-row__avatar"><el-icon><User /></el-icon></div>
+        <div class="message-row__body"><span>你</span><div class="message-bubble">{{ liveQuestion }}</div></div>
+      </article>
+      <article v-if="responding && liveAnswer" class="message-row is-assistant" aria-label="正在生成的回复">
         <div class="message-row__avatar"><el-icon><ChatDotRound /></el-icon></div>
         <div class="message-row__body">
           <span>智能调度助手</span>
-          <div class="message-bubble is-loading">
-            <i></i><i></i><i></i>
-            正在查询...
-          </div>
+          <div class="message-bubble"><AgentReplyText :content="liveAnswer" /></div>
         </div>
       </article>
+      <el-button v-if="!followLatest" text @click="scrollToBottom(true)">回到最新消息</el-button>
     </div>
   </div>
 </template>
@@ -90,7 +119,7 @@ defineExpose({ scrollToBottom })
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 28px clamp(24px, 5vw, 72px);
+  padding: 20px clamp(12px, 3vw, 38px);
   background: #f8fafc;
 }
 

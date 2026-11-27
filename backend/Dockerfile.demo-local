@@ -1,0 +1,10 @@
+# Reuse installed Python dependencies from an existing project image.
+ARG DEPENDENCY_IMAGE
+FROM ${DEPENDENCY_IMAGE}
+WORKDIR /demo
+COPY pyproject.toml README.md alembic.ini docker-entrypoint.sh ./
+COPY alembic ./alembic
+COPY app ./app
+COPY knowledge_base ./knowledge_base
+ENV PYTHONPATH=/demo
+CMD ["sh", "/demo/docker-entrypoint.sh"]

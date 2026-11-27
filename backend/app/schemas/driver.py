@@ -1,5 +1,6 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -61,6 +62,7 @@ class DriverTaskSummaryResponse(BaseModel):
     status: DriverTaskStatus
     stop_count: int
     highest_priority: DeliveryPriority
+    failed_stop_count: int = 0
 
 
 class DriverTaskStopResponse(BaseModel):
@@ -89,6 +91,10 @@ class DriverTaskStopResponse(BaseModel):
     @field_serializer('arrived_at','signed_at')
     def utc_stop_times(self,value):
         return serialize_stop_utc(value)
+
+    @field_serializer("latitude", "longitude", when_used="json")
+    def serialize_coordinates(self, value: Decimal | None) -> str | None:
+        return format(value, ".6f") if value is not None else None
 
 
 class DeliveryProofReviewResponse(BaseModel):
@@ -158,7 +164,46 @@ class DeliveryStopFailRequest(BaseModel):
         return self
 
 
+class DriverLocationInput(BaseModel):
+    latitude: Decimal = Field(ge=-90, le=90, decimal_places=6)
+    longitude: Decimal = Field(ge=-180, le=180, decimal_places=6)
+
+
+class DriverLocationResponse(DriverLocationInput):
+    recorded_at: datetime
+
+    @field_serializer("recorded_at")
+    def utc_location_time(self, value):
+        return serialize_stop_utc(value)
+
+
+class DriverMapOrigin(BaseModel):
+    name: str
+    latitude: Decimal
+    longitude: Decimal
+
+    @field_serializer("latitude", "longitude", when_used="json")
+    def serialize_coordinates(self, value: Decimal) -> str:
+        return format(value, ".6f")
+
+
+class DriverRoadLegRequest(BaseModel):
+    position: DriverLocationInput | None = None
+
+
+class DriverRoadLegResponse(BaseModel):
+    provider: Literal["TENCENT"]
+    destination: DriverLocationInput
+    destination_source: Literal["STORE_MASTER", "DEMO_PRESET", "TENCENT_GEOCODE"]
+    points: list[DriverLocationInput]
+    distance_meters: int = Field(ge=0)
+    duration_seconds: int = Field(ge=0)
+    estimated_arrival_at: datetime | None = None
+
+
 class DriverTaskDetailResponse(DriverTaskSummaryResponse):
+    origin: DriverMapOrigin | None = None
+    coordinate_source: Literal["STORE_MASTER", "DEMO_PRESET"] = "STORE_MASTER"
     vehicle: DriverVehicleResponse
     stops: list[DriverTaskStopResponse]
 

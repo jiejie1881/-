@@ -1,1 +1,33 @@
-<view class="route-page"><view wx:if="{{error}}" class="error route-error">{{error}}</view><map class="map" latitude="{{latitude}}" longitude="{{longitude}}" scale="12" markers="{{markers}}" polyline="{{polyline}}" show-location></map><scroll-view wx:if="{{task}}" class="stop-list" scroll-y><view wx:for="{{task.stops}}" wx:key="delivery_demand_id" class="stop-row"><view><strong>{{item.sequence}}. {{item.store_name}}</strong><view class="subtle">{{item.address || '未填写地址'}}</view></view><button size="mini" data-sequence="{{item.sequence}}" bindtap="navigate">导航</button></view></scroll-view></view>
+<view class="route-page">
+  <view wx:if="{{error}}" class="error route-error">{{error}}</view>
+  <view wx:if="{{task}}" class="location-panel">
+    <view>{{task.coordinate_source === 'DEMO_PRESET' ? '仓库与门店使用演示预设坐标' : '配送点取自业务资料'}}</view>
+    <view wx:if="{{!task.hasOrigin}}" class="subtle">未配置配送起点坐标</view>
+    <view wx:if="{{polyline.length && !roadSummary}}" class="subtle">虚线连接配送顺序</view>
+    <button size="mini" loading="{{locating}}" bindtap="locate">定位当前位置</button>
+    <button wx:if="{{task.status === 'DELIVERING'}}" size="mini" disabled="{{locating}}" bindtap="share">向调度共享本次位置</button>
+    <view wx:if="{{sharedLocation}}" class="subtle">{{sharedLocation}}</view>
+    <view wx:if="{{hasLocation}}" class="subtle">{{locationLabel}}</view>
+    <view wx:if="{{locationError}}" class="error">{{locationError}}</view>
+    <button size="mini" wx:if="{{canOpenSettings}}" bindtap="openSettings">打开设置</button>
+    <view wx:if="{{roadSummary}}" class="subtle">
+      到{{roadSummary.stop}} · 腾讯驾车 {{roadSummary.kilometers}} 公里 · 约 {{roadSummary.minutes}} 分钟
+      <text wx:if="{{roadSummary.arrival}}"> · 预计 {{roadSummary.arrival}}（北京时间）到达</text>
+    </view>
+    <view wx:if="{{roadError}}" class="error">{{roadError}}</view>
+  </view>
+  <map wx:if="{{center}}" class="map" latitude="{{center.latitude}}" longitude="{{center.longitude}}"
+    scale="12" markers="{{markers}}" include-points="{{points}}" polyline="{{polyline}}" show-location="{{hasLocation}}" />
+  <view wx:elif="{{task}}" class="empty">暂无可显示的坐标</view>
+  <scroll-view wx:if="{{task}}" class="stop-list" scroll-y>
+    <view wx:for="{{task.stops}}" wx:key="delivery_demand_id" class="stop-row">
+      <view><text class="stop-name">{{item.sequence}}. {{item.store_name}}</text>
+        <view class="subtle">{{item.address || '未填写地址'}}</view>
+        <view wx:if="{{!item.position}}" class="subtle">暂无坐标</view>
+        <view wx:if="{{item.geocoded}}" class="subtle">坐标由腾讯地址解析，出发前请核对门店</view>
+      </view>
+      <button size="mini" disabled="{{roadLoading || (!item.position && !item.address)}}" data-sequence="{{item.sequence}}" bindtap="planRoad">道路路线</button>
+      <button size="mini" disabled="{{!item.position}}" data-sequence="{{item.sequence}}" bindtap="navigate">导航</button>
+    </view>
+  </scroll-view>
+</view>

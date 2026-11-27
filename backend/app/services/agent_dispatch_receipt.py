@@ -30,15 +30,22 @@ def issue_receipt(result, actor, settings, *, now: datetime | None = None) -> st
             not result.freshness_checked or result.stale_context or
             result.snapshot_version != result.candidate.snapshot_version):
         raise BusinessError("影子结果不可采纳", 409, "CANDIDATE_NOT_ACCEPTABLE")
+    return issue_validated_candidate_receipt(
+        result.candidate, result.run_id, actor, settings, now=now,
+    )
+
+
+def issue_validated_candidate_receipt(candidate, run_id, actor, settings, *, now=None) -> str:
+    """Sign a server-validated candidate. Acceptance independently revalidates it."""
     now = now or datetime.now(UTC)
     payload = {
         "v": 1, "key_version": settings.agent_draft_receipt_key_version,
-        "nonce": secrets.token_hex(24), "run_id": result.run_id,
+        "nonce": secrets.token_hex(24), "run_id": run_id,
         "user_id": actor.id, "token_version": actor.token_version,
-        "delivery_date": result.candidate.delivery_date.isoformat(),
-        "snapshot_version": result.snapshot_version,
+        "delivery_date": candidate.delivery_date.isoformat(),
+        "snapshot_version": candidate.snapshot_version,
         "policy_version": POLICY_VERSION,
-        "candidate_sha256": candidate_digest(result.candidate),
+        "candidate_sha256": candidate_digest(candidate),
         "issued_at": int(now.timestamp()),
         "expires_at": int((now + timedelta(seconds=settings.agent_draft_receipt_ttl_seconds)).timestamp()),
     }

@@ -8,7 +8,7 @@ import { computed, ref } from 'vue'
 // Deterministic page-logic tests with mocked APIs, not browser E2E.
 function setup(api = {}, role = 'ADMIN', confirm = async () => true) {
   const script = readFileSync(new URL('../src/views/agent/AgentChatView.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const source = ts.transpileModule(script + '\nexport { handleConfirmAction, handleCancelAction, selectConversation, sendMessage, input, sending, actionLoadingId, interactionLocked, currentConversationId, currentConversation, handleResumeExecution, resumeLoadingId, executions, mergeExecutionReports, refreshExecutions, executionStatusError, reloadCurrentConversation, sendBlocked }', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText
+  const source = ts.transpileModule(script + '\nexport { handleConfirmAction, handleCancelAction, selectConversation, sendMessage, input, sending, actionLoadingId, interactionLocked, currentConversationId, currentConversation, handleResumeExecution, resumeLoadingId, executions, mergeExecutionReports, refreshExecutions, executionStatusError, reloadCurrentConversation, sendBlocked, liveError, liveStatus }', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText
   const module = { exports: {} }
   const timers = new Map()
   let timerId = 0, unmount = () => {}
@@ -51,6 +51,32 @@ test('duplicate send is blocked while first request is unresolved', async () => 
   assert.equal(sends, 1)
   resolve({ data: {} }); await first
   p.unmount()
+})
+
+test('a completed stream uses the business outcome for its status and error notice', async () => {
+  const outcomes = [
+    { status: 'FAILED', error: '执行失败，请查看 Agent 调用链。', notice: '' },
+    { status: 'COMPLETION_UNKNOWN', error: '提交结果待核实，请查看 Agent 调用链，勿重复提交。', notice: '' },
+    { status: 'WAITING_APPROVAL', error: '', notice: '等待人工确认' },
+    { status: 'COMPLETED', error: '', notice: '回复已生成' },
+  ]
+  for (const { status, error, notice } of outcomes) {
+    const execution = report({ status, can_resume: false })
+    const p = setup({
+      sendConversationMessage: async (_id, _message, onEvent) => {
+        onEvent({ event_type: 'message_complete', trace_id: 'run-trace', payload: { content: '服务端执行结果', execution } })
+        return { data: { execution } }
+      },
+      getAgentExecutions: async () => ({ data: [execution] }),
+      getConversation: async () => ({ data: { id: 10, messages: [] } }),
+      listConversations: async () => ({ data: [] }),
+    })
+    await p.sendMessage('查询车辆')
+    assert.equal(p.liveError.value, error)
+    assert.equal(p.liveStatus.value, notice)
+    assert.equal(p.executions.value[0].status, status)
+    p.unmount()
+  }
 })
 
 test('resume is gated by the authoritative report and locks duplicate actions', async () => {

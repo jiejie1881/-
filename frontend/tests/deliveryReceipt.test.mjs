@@ -7,7 +7,7 @@ import { ref } from 'vue'
 
 function setup(api = {}, role = 'ADMIN', dialogs = {}) {
   const script = readFileSync(new URL('../src/views/dispatch/components/DeliveryReceiptPanel.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const source = ts.transpileModule(script + '\nexport { loadImages, images, errors, loading, review, pending, isHistorical }', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText
+  const source = ts.transpileModule(script + '\nexport { loadImages, images, errors, loading, review, pending, isHistorical, formatReceiptTime }', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText
   const module = { exports: {} }, revoked = [], messages = []
   const proof = { id: 1, review_status: 'PENDING', reviews: [] }
   const props = { stops: [{ proofs: [proof] }] }
@@ -39,6 +39,31 @@ test('cancelling review does not call backend', async () => {
   const p = setup({ reviewProof: () => assert.fail('cancelled') }, 'ADMIN', { confirm: async () => { throw 'cancel' } })
   await p.review(p.proof, 'APPROVED'); assert.equal(p.pending.value, null)
 })
+test('review locks before opening the dialog and submits a proof only once', async () => {
+  let approve
+  let dialogs = 0
+  let submissions = 0
+  const p = setup({
+    reviewProof: async () => {
+      submissions += 1
+      return { data: { review_status: 'APPROVED' } }
+    },
+  }, 'ADMIN', {
+    confirm: () => {
+      dialogs += 1
+      return new Promise(resolve => { approve = resolve })
+    },
+  })
+  const first = p.review(p.proof, 'APPROVED')
+  await p.review(p.proof, 'APPROVED')
+  assert.equal(dialogs, 1)
+  assert.equal(submissions, 0)
+  approve()
+  await first
+  await p.review(p.proof, 'APPROVED')
+  assert.equal(submissions, 1)
+  assert.equal(p.pending.value, null)
+})
 test('reject sends reason and preserves review history returned by backend', async () => {
   const calls = []
   const p = setup({ reviewProof: async (...args) => { calls.push(args); return { data: { review_status: 'REJECTED', reviews: [{ id: 1, reason: '照片模糊' }] } } } })
@@ -48,4 +73,12 @@ test('reject sends reason and preserves review history returned by backend', asy
 test('review failure releases submit lock and displays business error', async () => {
   const p = setup({ reviewProof: async () => { throw { message: '已被审核' } } })
   await p.review(p.proof, 'APPROVED'); assert.equal(p.pending.value, null); assert.equal(p.messages[0], '已被审核')
+})
+test('receipt times use Beijing time when offsets are known and retain ambiguous historical values', () => {
+  const { formatReceiptTime } = setup()
+  assert.equal(formatReceiptTime('2026-11-20T17:25:43Z'), '2026/11/21 01:25:43（北京时间）')
+  assert.equal(formatReceiptTime('2026-11-21T01:25:43+08:00'), '2026/11/21 01:25:43（北京时间）')
+  assert.equal(formatReceiptTime('2026-11-20T17:25:43'), '2026-11-20T17:25:43（原始时间）')
+  assert.equal(formatReceiptTime('invalidZ'), 'invalidZ（原始时间）')
+  assert.equal(formatReceiptTime(null), '—')
 })

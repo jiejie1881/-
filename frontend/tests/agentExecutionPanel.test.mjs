@@ -87,6 +87,29 @@ test('missing final message never invents an execution result', async () => {
   assert.ok(!html.includes('execution-result'))
 })
 
+test('model usage shows provider totals and preserves missing values in historical records', async () => {
+  const modelCall = { model: 'demo-model', phase: 'final', status: 'SUCCEEDED', elapsed_ms: 3 }
+  const html = await render([{ ...execution, model_calls: [
+    { ...modelCall, input_tokens: 12, output_tokens: 0, total_tokens: 12 },
+    { ...modelCall, input_tokens: 4, output_tokens: 3 },
+    { ...modelCall, input_tokens: null, output_tokens: null, total_tokens: null },
+  ] }])
+  assert.match(html, /模型调用 · 3 次/)
+  assert.match(html, /输入 Token<\/dt><dd>12<\/dd>/)
+  assert.match(html, /输出 Token<\/dt><dd>0<\/dd>/)
+  assert.match(html, /总 Token<\/dt><dd>12<\/dd>/)
+  assert.equal((html.match(/总 Token<\/dt><dd>未上报<\/dd>/g) || []).length, 2)
+})
+
+test('execution timings include measured zero and suppress missing timings', async () => {
+  const html = await render([{ ...execution, events: [
+    { node: 'tools', status: 'SUCCEEDED', elapsed_ms: 0 },
+    { node: 'finish', status: 'COMPLETED' },
+  ] }])
+  assert.match(html, /执行工具 · 成功 <span> · 0 ms<\/span>/)
+  assert.doesNotMatch(html, /NaN ms/)
+})
+
 test('approval card keeps business snapshot details while hiding the internal fingerprint', async () => {
   const source = readFileSync(new URL('../src/views/agent/components/AgentPendingActionCard.vue', import.meta.url), 'utf8')
   const script = compileScript(parse(source).descriptor, { id: 'agent-approval', inlineTemplate: true }).content

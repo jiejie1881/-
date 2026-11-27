@@ -14,6 +14,7 @@ from app.agent.tool_execution import AgentToolContext
 from app.domain.enums import (
     DeliveryDemandStatus,
     DeliveryPeriod,
+    DeliveryStopStatus,
     DispatchPlanStatus,
     UserRole,
     VehicleTypeCode,
@@ -86,9 +87,17 @@ def fake_plan(*, unassigned=None):
         store_name="门店一",
         quantity=Decimal("350.00"),
         status=DeliveryDemandStatus.PLANNED,
+        delivery_status=DeliveryStopStatus.PENDING,
+        arrived_at=None,
+        signed_at=None,
+        failure_reason=None,
+        proofs=[],
     )
     order = SimpleNamespace(
         id=5,
+        actual_driver_id=8,
+        driver_name="演示司机",
+        driver_username="fixture-driver",
         vehicle=SimpleNamespace(
             id=7,
             plate_number="湘A001",
@@ -239,6 +248,10 @@ def test_get_dispatch_plan_detail_returns_trips_and_unassigned_demands(
     assert result.data["orders"][0]["vehicle"]["plate_number"] == "湘A001"
     assert result.data["orders"][0]["demands"][0]["demand_id"] == 10
     assert result.data["unassigned_demands"][0]["demand_id"] == 20
+    assert result.data["orders"][0]["driver_id"] == 8
+    assert result.data["orders"][0]["driver_name"] == "演示司机"
+    assert result.data["orders"][0]["demands"][0]["delivery_status"] == "PENDING"
+    assert result.data["orders"][0]["demands"][0]["proofs"] == []
 
 
 def test_get_unassigned_demands_uses_reasons_returned_by_service(

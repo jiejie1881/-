@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 import hashlib
 import json
 from typing import Any
@@ -11,6 +11,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.agent.chat_types import AgentPendingActionSnapshot
+from app.agent.demand_proposal import TOOL_NAME as CREATE_DEMAND_TOOL_NAME
+from app.agent.demand_proposal import build_batch_preview, build_preview
+from app.agent.dispatch_approval import prepare_draft, prepare_publication
+from app.agent.tool_registry import DEMAND_WRITE_TOOLS, DISPATCH_APPROVAL_TOOLS
 from app.agent.schemas.tool import AgentToolDefinition
 from app.agent.tool_execution import (
     AgentToolContext,
@@ -18,7 +22,7 @@ from app.agent.tool_execution import (
     AgentToolResult,
 )
 from app.core.config import get_settings
-from app.domain.enums import AgentPendingActionStatus, DispatchPlanStatus
+from app.domain.enums import AgentConversationMessageRole, AgentPendingActionStatus, DispatchPlanStatus
 from app.domain.exceptions import (
     AgentPendingActionError,
     BusinessError,
@@ -26,6 +30,7 @@ from app.domain.exceptions import (
     PermissionDeniedError,
 )
 from app.domain.permissions import Permission, has_permission
+from app.models.agent_conversation import AgentConversationMessage
 from app.models.agent_pending_action import AgentPendingAction
 from app.models.audit_log import AuditLog
 from app.models.delivery_demand import DeliveryDemand
@@ -97,9 +102,14 @@ class AgentPendingActionService:
             raise NotFoundError("Agent会话不存在")
 
         raw_arguments = arguments.model_dump(mode="json")
-        summary, display_data, risk_level, risk_message = self._preview(
-            definition.name, raw_arguments
-        )
+        try:
+            summary, display_data, risk_level, risk_message = self._preview(
+                definition.name, raw_arguments, actor=context.current_user
+            )
+        except BusinessError as exc:
+            # Preview fails before a pending action is added to the transaction.
+            exc.approval_preview_rejected = True
+            raise
         action = AgentPendingAction(
             user_id=context.current_user.id,
             conversation_id=context.conversation_id,
@@ -127,12 +137,25 @@ class AgentPendingActionService:
         return actions
 
     async def confirm(
-        self, conversation_id: int, action_id: int, current_user: User
+        self, conversation_id: int, action_id: int, current_user: User,
+        *, execution_id: str | None = None,
     ) -> tuple[AgentPendingAction, AgentToolResult]:
         self.last_write_outcome = None
         commit_started = False
         self.require_writes_enabled()
-        action = self._get_owned(action_id, conversation_id, current_user.id, for_update=True)
+        actor_id = current_user.id
+        action = self._get_owned(action_id, conversation_id, actor_id, for_update=True)
+        if action.tool_name in DISPATCH_APPROVAL_TOOLS:
+            if self.session.get_bind().dialect.name != "mysql":
+                raise BusinessError("Agent 派车草稿和发布需要 MySQL", 503, "MYSQL_REQUIRED")
+            # The graph has only read the approval so far. Start the write
+            # transaction at the same isolation level as the signed endpoints.
+            self.session.rollback()
+            self.session.connection(execution_options={"isolation_level": "SERIALIZABLE"})
+            current_user = self.session.get(User, actor_id, with_for_update=True)
+            if current_user is None or not current_user.is_active:
+                raise PermissionDeniedError()
+            action = self._get_owned(action_id, conversation_id, actor_id, for_update=True)
         if self._is_expired(action):
             action.status = AgentPendingActionStatus.EXPIRED
             self.session.commit()
@@ -145,7 +168,7 @@ class AgentPendingActionService:
 
         try:
             self._cancel_before_commit(conversation_id, action_id, current_user)
-            self._require_unchanged_approval(action)
+            self._require_unchanged_approval(action, current_user)
             if not self.repository.claim_pending(action_id, current_user.id, conversation_id,
                                                  AgentPendingActionStatus.CONFIRMED):
                 raise AgentPendingActionError("AGENT_ACTION_NOT_PENDING", "待确认操作已被其他请求处理")
@@ -159,10 +182,28 @@ class AgentPendingActionService:
                     current_user=current_user,
                     conversation_id=conversation_id,
                     pending_action_id=action.id,
+                    execution_id=execution_id,
                 ),
             )
             action.status = AgentPendingActionStatus.EXECUTED
             action.executed_at = datetime.now(UTC)
+            if action.tool_name in DEMAND_WRITE_TOOLS | DISPATCH_APPROVAL_TOOLS:
+                action.display_data = {**action.display_data, "business_result": result.data}
+                if action.tool_name in DISPATCH_APPROVAL_TOOLS:
+                    plan_id = result.data["plan_id"]
+                    receipt_message = (
+                        f"已确认保存派车草稿，方案编号 #{plan_id}。"
+                        if action.tool_name == "generate_dispatch_draft"
+                        else f"派车方案 #{plan_id} 已正式发布。"
+                    )
+                else:
+                    demand_ids = result.data.get("delivery_demand_ids") or [result.data["delivery_demand_id"]]
+                    receipt_message = "配送需求已创建：" + "、".join(f"#{item}" for item in demand_ids)
+                self.session.add(AgentConversationMessage(
+                    conversation_id=conversation_id,
+                    role=AgentConversationMessageRole.ASSISTANT,
+                    content=receipt_message,
+                ))
             self._cancel_before_commit(conversation_id, action_id, current_user)
             commit_started = True
             self.session.commit()
@@ -232,36 +273,50 @@ class AgentPendingActionService:
             if action is None:
                 raise NotFoundError("待确认操作不存在")
             self._require_conversation(conversation_id, actor.id)
-            # Receipt lookup remains available after the write feature is
-            # disabled. It authorizes the same two business tools explicitly;
-            # it does not need to expose/re-enable them in the model catalogue.
-            if action.tool_name not in {"move_delivery_demand", "cancel_dispatch_plan"}:
+            contracts = {
+                "move_delivery_demand": (Permission.DISPATCH_WRITE, "DISPATCH_DEMAND_MOVED", "DeliveryDemand"),
+                "cancel_dispatch_plan": (Permission.DISPATCH_WRITE, "DISPATCH_PLAN_CANCELLED", "DispatchPlan"),
+                CREATE_DEMAND_TOOL_NAME: (Permission.OPERATIONS_WRITE, "DELIVERY_DEMAND_CREATED", "DeliveryDemand"),
+                "create_delivery_demands": (Permission.OPERATIONS_WRITE, "DELIVERY_DEMAND_CREATED", "DeliveryDemand"),
+                "generate_dispatch_draft": (Permission.AGENT_DRAFT_ACCEPT, "AGENT_DRAFT_ACCEPTED", "DispatchPlan"),
+                "publish_dispatch_plan": (Permission.AGENT_PLAN_PUBLISH, "AGENT_PLAN_CONFIRMED_PUBLISHED", "DispatchPlan"),
+            }
+            if action.tool_name not in contracts:
                 raise AgentPendingActionError("AGENT_ACTION_RECOVERY_UNVERIFIED", "该操作尚不支持结果恢复")
-            if not has_permission(actor.role, Permission.DISPATCH_WRITE):
+            required_permission, audit_action, object_type = contracts[action.tool_name]
+            if not has_permission(actor.role, required_permission):
                 raise PermissionDeniedError("当前用户已没有查看该Agent写操作执行结果的权限")
             if action.status != AgentPendingActionStatus.EXECUTED:
                 raise AgentPendingActionError("AGENT_ACTION_NOT_EXECUTED", "操作尚无已提交的执行结果")
             if action.confirmed_at is None or action.executed_at is None:
                 raise AgentPendingActionError("AGENT_ACTION_RECOVERY_UNVERIFIED", "无法核验操作的已提交结果")
-            if action.tool_name == "move_delivery_demand":
-                audit_action, object_type, object_id = (
-                    "DISPATCH_DEMAND_MOVED", "DeliveryDemand", action.arguments.get("delivery_demand_id")
-                )
-            elif action.tool_name == "cancel_dispatch_plan":
-                audit_action, object_type, object_id = (
-                    "DISPATCH_PLAN_CANCELLED", "DispatchPlan", action.arguments.get("plan_id")
-                )
-            audits = self.session.scalars(select(AuditLog).where(
-                AuditLog.user_id == actor.id,
-                AuditLog.action == audit_action,
+            object_id = (
+                action.arguments.get("delivery_demand_id")
+                if action.tool_name == "move_delivery_demand"
+                else action.arguments.get("plan_id")
+            )
+            query = select(AuditLog).where(
+                AuditLog.user_id == actor.id, AuditLog.action == audit_action,
                 AuditLog.object_type == object_type,
-                AuditLog.object_id == object_id,
-            )).all()
+            )
+            if object_id is not None:
+                query = query.where(AuditLog.object_id == object_id)
+            audits = self.session.scalars(query).all()
             matching = [row for row in audits if isinstance(row.changes, dict)
                         and row.changes.get("source") == "agent"
                         and row.changes.get("tool_name") == action.tool_name
                         and type(row.changes.get("pending_action_id")) is int
                         and row.changes["pending_action_id"] == action.id]
+            if action.tool_name == "create_delivery_demands":
+                expected = len(action.arguments["demands"])
+                by_index = {row.changes.get("batch_index"): row for row in matching}
+                if len(matching) != expected or set(by_index) != set(range(expected)):
+                    raise AgentPendingActionError("AGENT_ACTION_RECOVERY_UNVERIFIED", "批量写入审计缺失或冲突")
+                return AgentToolResult.from_data(action.tool_name, {
+                    "status": "executed", "recovery_verified": True, "action_id": action.id,
+                    "delivery_demand_ids": [by_index[index].object_id for index in range(expected)],
+                    "audit_ids": [by_index[index].id for index in range(expected)],
+                })
             if len(matching) != 1:
                 raise AgentPendingActionError("AGENT_ACTION_RECOVERY_UNVERIFIED", "操作审计缺失或冲突，需人工核验")
             audit = matching[0]
@@ -270,15 +325,23 @@ class AgentPendingActionService:
                 for key in ("plan_id", "source_order_id", "target_order_id")
             ):
                 raise AgentPendingActionError("AGENT_ACTION_RECOVERY_UNVERIFIED", "操作审计与审批对象不一致")
+            if action.tool_name == CREATE_DEMAND_TOOL_NAME:
+                return AgentToolResult.from_data(action.tool_name, {
+                    "status": "executed", "recovery_verified": True,
+                    "action_id": action.id, "tool_name": action.tool_name,
+                    "delivery_demand_id": audit.object_id, "audit_id": audit.id,
+                    "result_reconstructed": "commit_receipt_only",
+                    "original_result_available": False,
+                })
             return AgentToolResult.from_data(action.tool_name, {
                 "status": "executed", "recovery_verified": True,
                 "action_id": action.id, "tool_name": action.tool_name,
-                "plan_id": action.arguments["plan_id"], "audit_id": audit.id,
+                "plan_id": action.arguments.get("plan_id", audit.object_id), "audit_id": audit.id,
                 "result_reconstructed": "commit_receipt_only",
                 "original_result_available": False,
             })
 
-    def _require_unchanged_approval(self, action: AgentPendingAction) -> None:
+    def _require_unchanged_approval(self, action: AgentPendingAction, actor) -> None:
         """Lock the approved object and reject a stale approval before its CAS.
 
         The stored display is the consent snapshot, not a mutable preview. The
@@ -290,6 +353,10 @@ class AgentPendingActionService:
         if not isinstance(fingerprint, str) or len(fingerprint) != 64:
             raise AgentPendingActionError("AGENT_ACTION_SNAPSHOT_CHANGED", "旧审批缺少业务快照，请重新申请确认")
         plan_id = action.arguments.get("plan_id")
+        if action.tool_name in DEMAND_WRITE_TOOLS | DISPATCH_APPROVAL_TOOLS:
+            # Tool-specific previews lock their business objects before revalidation.
+            self._require_fresh_preview(action, actor)
+            return
         if type(plan_id) is not int:
             raise AgentPendingActionError("AGENT_ACTION_SNAPSHOT_CHANGED", "审批内容已变化，请重新申请确认")
         plan = self.dispatch_plan_service.repository.get_for_update(plan_id)
@@ -305,9 +372,12 @@ class AgentPendingActionService:
             DispatchOrder.plan_id == plan_id
         ).order_by(DispatchOrderDetail.id).with_for_update()
           .execution_options(populate_existing=True)).all()
+        self._require_fresh_preview(action, actor)
+
+    def _require_fresh_preview(self, action: AgentPendingAction, actor) -> None:
         try:
             summary, display, risk_level, risk_message = self._preview(
-                action.tool_name, action.arguments, lock_snapshot=True
+                action.tool_name, action.arguments, lock_snapshot=True, actor=actor
             )
         except BusinessError as exc:
             raise AgentPendingActionError(
@@ -415,7 +485,36 @@ class AgentPendingActionService:
         return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True,
                                         separators=(",", ":")).encode("utf-8")).hexdigest()
 
-    def _preview(self, tool_name: str, arguments: dict[str, Any], *, lock_snapshot: bool = False) -> tuple[str, dict[str, Any], str, str]:
+    def _preview(self, tool_name: str, arguments: dict[str, Any], *, lock_snapshot: bool = False, actor=None) -> tuple[str, dict[str, Any], str, str]:
+        if tool_name in DEMAND_WRITE_TOOLS:
+            preview = build_preview if tool_name == CREATE_DEMAND_TOOL_NAME else build_batch_preview
+            try:
+                return preview(self.session, arguments, lock=lock_snapshot)
+            except BusinessError as exc:
+                raise AgentPendingActionError(
+                    exc.code or "AGENT_WRITE_PREVIEW_FAILED", exc.message, exc.status_code
+                ) from exc
+        if tool_name in DISPATCH_APPROVAL_TOOLS and lock_snapshot:
+            from app.services.dispatch_date_guard_service import lock_dispatch_date
+            from app.services.driver_leave_service import DriverLeaveService
+
+            DriverLeaveService(self.session).lock_resources()
+            if tool_name == "generate_dispatch_draft":
+                lock_dispatch_date(self.session, date.fromisoformat(arguments["date"]))
+            else:
+                self.dispatch_plan_service.repository.get_for_update(arguments["plan_id"])
+        if tool_name == "generate_dispatch_draft":
+            candidate, display = prepare_draft(self.session, date.fromisoformat(arguments["date"]), actor)
+            return (
+                f"保存 {candidate.delivery_date} 派车草稿", display, "MEDIUM",
+                "确认后写入草稿。正式发布需要再确认一次。",
+            )
+        if tool_name == "publish_dispatch_plan":
+            _, display = prepare_publication(self.session, arguments["plan_id"], actor)
+            return (
+                f"正式发布派车方案 #{arguments['plan_id']}", display, "HIGH",
+                "确认后司机可以在小程序查看并执行任务。",
+            )
         plan = self.dispatch_plan_service.get(int(arguments["plan_id"]))
         if tool_name == "move_delivery_demand":
             if plan.status != DispatchPlanStatus.DRAFT:

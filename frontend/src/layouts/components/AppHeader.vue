@@ -17,6 +17,8 @@ const router = useRouter()
 
 const currentGroup = computed(() => String(route.meta.group || ''))
 const currentTitle = computed(() => String(route.meta.title || ''))
+defineProps<{ compactNavigation: boolean; mobileNavigationOpen: boolean }>()
+const emit = defineEmits<{ toggleMobileNavigation: [] }>()
 const passwordDialogVisible = ref(false)
 const passwordSubmitting = ref(false)
 
@@ -41,14 +43,24 @@ async function submitPassword(currentPassword: string, newPassword: string) {
 </script>
 
 <template>
-  <header class="app-header">
+  <header class="app-header" :class="{ 'has-compact-navigation': compactNavigation }">
     <div class="app-header__left">
       <el-button
-        class="collapse-button"
+        class="collapse-button desktop-navigation-toggle"
         text
         :icon="appStore.sidebarCollapsed ? Expand : Fold"
         aria-label="切换侧边栏"
         @click="appStore.toggleSidebar"
+      />
+      <el-button
+        v-if="compactNavigation"
+        class="collapse-button mobile-navigation-toggle"
+        text
+        :icon="Expand"
+        aria-label="打开侧边栏"
+        aria-controls="admin-navigation"
+        :aria-expanded="mobileNavigationOpen"
+        @click="emit('toggleMobileNavigation')"
       />
       <el-breadcrumb :separator-icon="ArrowRight">
         <el-breadcrumb-item v-if="currentGroup">{{ currentGroup }}</el-breadcrumb-item>
@@ -57,7 +69,7 @@ async function submitPassword(currentPassword: string, newPassword: string) {
     </div>
     <div class="app-header__right">
       <span class="environment-dot" />
-      <span>{{ authStore.user?.username }}</span>
+      <span class="app-header__username">{{ authStore.user?.username }}</span>
       <el-tag size="small" effect="plain">{{ authStore.user?.role }}</el-tag>
       <el-button link :icon="Key" @click="passwordDialogVisible = true">修改密码</el-button>
       <el-button link type="danger" :icon="SwitchButton" @click="logout">退出</el-button>
@@ -103,11 +115,32 @@ async function submitPassword(currentPassword: string, newPassword: string) {
   font-size: 20px;
 }
 
+.mobile-navigation-toggle { display: none; }
+
 .environment-dot {
   width: 8px;
   height: 8px;
   background: #22a06b;
   border-radius: 50%;
   box-shadow: 0 0 0 4px rgba(34, 160, 107, 0.12);
+}
+
+@media (max-width: 900px) {
+  .has-compact-navigation { padding: 0 12px; }
+  .has-compact-navigation .desktop-navigation-toggle { display: none; }
+  .has-compact-navigation .mobile-navigation-toggle { display: inline-flex; margin-left: 0; }
+}
+
+@media (max-width: 600px) {
+  .has-compact-navigation .el-breadcrumb,
+  .has-compact-navigation .environment-dot { display: none; }
+  .has-compact-navigation .app-header__right { min-width: 0; gap: 6px; }
+  .has-compact-navigation .app-header__right .el-button + .el-button { margin-left: 0; }
+  .has-compact-navigation .app-header__username {
+    max-width: 74px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 </style>

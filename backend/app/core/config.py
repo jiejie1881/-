@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     langsmith_endpoint: str = "https://api.smith.langchain.com"
     agent_write_tools_enabled: bool = False
     business_timezone: str = "Asia/Shanghai"
+    dispatch_origin_name: str | None = None
+    dispatch_origin_latitude: Decimal | None = Field(default=None, ge=-90, le=90)
+    dispatch_origin_longitude: Decimal | None = Field(default=None, ge=-180, le=180)
+    dispatch_map_demo_coordinates: bool = False
+    dispatch_map_tencent_key: SecretStr | None = None
     quality_load_target: float = Field(default=0.8, gt=0, le=1)
     agent_max_tool_calls: int = Field(default=5, ge=1, le=20)
     agent_history_max_messages: int = Field(default=20, ge=1, le=100)
@@ -172,6 +177,11 @@ class Settings(BaseSettings):
                     "AGENT_DRAFT_RECEIPT_SECRET must be at least 32 bytes when Agent draft acceptance is enabled"
                 )
         return self
+
+    @field_validator("dispatch_origin_name", "dispatch_origin_latitude", "dispatch_origin_longitude", mode="before")
+    @classmethod
+    def blank_dispatch_origin(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
 
     model_config = SettingsConfigDict(
         env_file=".env",

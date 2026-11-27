@@ -97,6 +97,7 @@ def test_langchain_stream_emits_actual_deltas_and_usage(prices):
                 for text in ['你', '好']:
                     body = {'id': 'test', 'object': 'chat.completion.chunk', 'created': 0, 'model': 'test-model',
                         'choices': [{'index': 0, 'delta': {'content': text}, 'finish_reason': None}]}
+                    body['usage'] = {'prompt_tokens': 3, 'completion_tokens': 1, 'total_tokens': 4}
                     yield ('data: ' + json.dumps(body) + '\n\n').encode()
                 yield ('data: ' + json.dumps({'id': 'test', 'object': 'chat.completion.chunk', 'created': 0,
                     'model': 'test-model', 'choices': [], 'usage': {'prompt_tokens': 3, 'completion_tokens': 2, 'total_tokens': 5}}) + '\n\n').encode()
@@ -122,6 +123,30 @@ def test_langchain_stream_emits_actual_deltas_and_usage(prices):
         assert metrics['ttft_ms'] is not None
         assert metrics['cost'] == pytest.approx(0.000007) if prices else metrics['cost'] == 'UNKNOWN'
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phase", ["planner-0", "summary"])
+def test_langchain_reports_closed_budget_before_network(phase, isolated_model_budget):
+    import sqlite3
+    from app.agent.exceptions import AgentModelBudgetDeniedError
+    from app.agent.langchain_client import LangChainModelClient
+    from app.agent.model_types import AgentModelMessage, AgentMessageRole
+    from app.agent.stream_events import sink
+    from tests.test_agent_model_client import _settings
+
+    def respond(request):
+        pytest.fail("关闭的账本不应发出上游请求")
+
+    with sqlite3.connect(isolated_model_budget.path) as db:
+        db.execute("UPDATE gate SET stopped=1")
+    model = LangChainModelClient(_settings(), transport=httpx.MockTransport(respond))
+    model.phase, model.stream_final = phase, True
+    token = sink.set(lambda *_: None)
+    try:
+        with pytest.raises(AgentModelBudgetDeniedError, match="本次未调用模型"):
+            asyncio.run(model.chat([AgentModelMessage(role=AgentMessageRole.USER, content="测试")]))
+    finally:
+        sink.reset(token)
 
 
 def test_public_event_journal_survives_reopen_and_isolates_users(tmp_path):

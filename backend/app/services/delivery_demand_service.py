@@ -59,7 +59,14 @@ class DeliveryDemandService(BaseService):
         if not store.is_active:
             raise ConflictError("不能为停用门店创建或修改配送需求")
 
-    def create(self, data: DeliveryDemandCreate, actor: User, *, commit: bool = True) -> DeliveryDemand:
+    def create(
+        self,
+        data: DeliveryDemandCreate,
+        actor: User,
+        *,
+        commit: bool = True,
+        audit_context: dict[str, object] | None = None,
+    ) -> DeliveryDemand:
         self.status_service.validate_initial(data.status)
         self._validate_store(data.store_id)
         if self.repository.get_by_business_key(
@@ -74,7 +81,7 @@ class DeliveryDemandService(BaseService):
                 AuditAction.DELIVERY_DEMAND_CREATED,
                 "DeliveryDemand",
                 created.id,
-                {"after": data.model_dump()},
+                {**(audit_context or {}), "after": data.model_dump()},
             )
             return created
 

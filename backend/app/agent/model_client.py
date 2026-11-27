@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import httpx
 from pydantic import ValidationError
@@ -48,6 +49,12 @@ class OpenAICompatibleModelClient(AgentModelClient):
         self._settings = settings or get_settings()
         self._transport = transport
         self.operation_id = operation_id
+        self.stable_operation_id = False
+
+    def _request_operation_id(self) -> str | None:
+        if self.stable_operation_id or not self.operation_id:
+            return self.operation_id
+        return f"{self.operation_id}:{uuid4().hex}"
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(provider=<configured>)"
@@ -70,7 +77,7 @@ class OpenAICompatibleModelClient(AgentModelClient):
                 timeout=self._settings.agent_timeout,
                 transport=BudgetedAsyncTransport(budget_for(self._settings),
                     f"{base_url.rstrip('/')}/chat/completions", "chat", self._transport,
-                    self.operation_id),
+                    self._request_operation_id()),
             ) as client:
                 response = await client.post(
                     f"{base_url.rstrip('/')}/chat/completions",
@@ -129,9 +136,13 @@ class OpenAICompatibleModelClient(AgentModelClient):
             return "Agent模型认证失败，请检查AGENT_API_KEY"
         model_error_markers = (
             "model does not exist",
+            "model not exist",
             "model not found",
+            "model names are",
+            "supported api model names",
             "unknown model",
             "invalid model",
+            "does not exist",
             "模型不存在",
             "模型未找到",
         )

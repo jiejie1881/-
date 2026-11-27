@@ -6,6 +6,7 @@ import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import {
   createConversation,
   getConversation,
+  getOlderMessages,
   listConversations,
   sendConversationMessage,
   confirmPendingAction,
@@ -22,7 +23,7 @@ import AgentMessageList from '@/views/agent/components/AgentMessageList.vue'
 import AgentExecutionPanel from '@/views/agent/components/AgentExecutionPanel.vue'
 
 interface MessageListExpose {
-  scrollToBottom: () => Promise<void>
+  scrollToBottom: (force?: boolean) => Promise<void>
 }
 
 const conversations = ref<AgentConversation[]>([])
@@ -33,10 +34,16 @@ const listLoading = ref(false)
 const conversationLoading = ref(false)
 const creating = ref(false)
 const sending = ref(false)
+const pageSize = 30
+const monitorOpen = ref(true)
+const mobileTab = ref<'chat' | 'trace'>('chat')
+const historyLoading = ref(false)
+const hasOlderMessages = ref(false)
+const liveQuestion = ref('')
+const liveError = ref('')
 const liveAnswer = ref('')
 const liveStatus = ref('')
 const liveTrace = ref('')
-const liveMetrics = ref<Record<string, unknown> | null>(null)
 let streamAbort: AbortController | null = null
 async function stopStream() {
   if (currentConversationId.value === null) return
@@ -63,6 +70,13 @@ let pollGeneration = 0
 let pollingConversationId: number | null = null
 
 const activeExecutionStates = new Set(['RUNNING', 'RECOVERING', 'RETRYING'])
+const executionErrorMessages = new Map([
+  ['FAILED', '执行失败，请查看 Agent 调用链。'],
+  ['TIMED_OUT', '执行超时，请在 Agent 调用链核对执行状态。'],
+  ['LIMIT_REACHED', '已达执行上限，请在 Agent 调用链核对已完成步骤。'],
+  ['MANUAL_REVIEW', '任务需要人工处理，请查看 Agent 调用链。'],
+  ['COMPLETION_UNKNOWN', '提交结果待核实，请查看 Agent 调用链，勿重复提交。'],
+])
 
 function mergeExecutionReports(incoming: AgentExecutionReport[]) {
   const known = new Map(executions.value.map(item => [item.execution_id, item]))
@@ -96,7 +110,7 @@ function stopExecutionPolling() {
 
 function needsExecutionPolling() {
   const current = executions.value[0]
-  return sending.value || resumeLoadingId.value !== null ||
+  return sending.value || actionLoadingId.value !== null || resumeLoadingId.value !== null ||
     (!!current && activeExecutionStates.has(current.status) && current.can_resume !== true)
 }
 
@@ -156,19 +170,24 @@ async function selectConversation(conversationId: number) {
   stopExecutionPolling()
   currentConversationId.value = conversationId
   currentConversation.value = null
+  hasOlderMessages.value = false
+  liveError.value = ''
+  liveStatus.value = ''
+  liveTrace.value = ''
   executions.value = []
   executionStatusError.value = false
   conversationLoading.value = true
   try {
-    const response = await getConversation(conversationId)
+    const response = await getConversation(conversationId, pageSize)
     if (
       requestSequence !== detailRequestSequence.value ||
       currentConversationId.value !== conversationId
     ) return
     currentConversation.value = response.data
+    hasOlderMessages.value = response.data.messages.length === pageSize
     await refreshExecutions(conversationId)
     ensureExecutionPolling(conversationId)
-    await messageListRef.value?.scrollToBottom()
+    await messageListRef.value?.scrollToBottom(true)
   } catch {
     if (requestSequence === detailRequestSequence.value) currentConversation.value = null
   } finally {
@@ -186,6 +205,10 @@ async function createAndSelectConversation(): Promise<number | null> {
     conversations.value = [created, ...conversations.value.filter((item) => item.id !== created.id)]
     currentConversationId.value = created.id
     currentConversation.value = { ...created, messages: [], pending_actions: [] }
+    hasOlderMessages.value = false
+    liveStatus.value = ''
+    liveTrace.value = ''
+    liveError.value = ''
     executions.value = []
     executionStatusError.value = false
     ++detailRequestSequence.value
@@ -203,8 +226,8 @@ async function handleCreateConversation() {
   if (conversationId !== null) ElMessage.success('新会话已创建')
 }
 
-async function sendMessage() {
-  const message = input.value.trim()
+async function sendMessage(text = input.value) {
+  const message = text.trim()
   if (!message || message.length > 4000 || sendBlocked.value) return
 
   let conversationId = currentConversationId.value
@@ -214,21 +237,39 @@ async function sendMessage() {
   }
 
   sending.value = true
+  liveQuestion.value = message
+  liveError.value = ''
+  await messageListRef.value?.scrollToBottom(true)
   ensureExecutionPolling(conversationId)
   const requestSequence = ++detailRequestSequence.value
   try {
-      liveAnswer.value = ''; liveStatus.value = '正在启动'; liveMetrics.value = null
+      liveAnswer.value = ''; liveStatus.value = '正在启动'; liveTrace.value = ''
       streamAbort = new AbortController()
       const executionResponse = await sendConversationMessage(conversationId, message, event => {
         liveTrace.value = event.trace_id
-        if (event.event_type === 'token') liveAnswer.value += event.payload.text
-        if (event.event_type === 'message_complete') { liveAnswer.value = event.payload.content; liveStatus.value = '已完成' }
+        if (event.event_type === 'token') {
+          liveAnswer.value += event.payload.text
+          void messageListRef.value?.scrollToBottom()
+        }
+        if (event.event_type === 'message_complete') {
+          liveAnswer.value = event.payload.content
+          const status = event.payload.execution?.status
+          const executionError = executionErrorMessages.get(status)
+          if (executionError) {
+            liveError.value = executionError
+            liveStatus.value = ''
+          } else {
+            liveStatus.value = status === 'WAITING_APPROVAL' ? '等待人工确认' : '回复已生成'
+          }
+        }
         if (event.event_type === 'agent_status') liveStatus.value = `执行状态：${event.payload.status}`
-        if (event.event_type === 'tool_call_start') liveStatus.value = `正在调用工具：${event.payload.tool || ''}`
+        if (event.event_type === 'tool_call_start') liveStatus.value = '正在调用业务工具'
         if (event.event_type === 'tool_call_result') liveStatus.value = `工具执行：${event.payload.status}`
         if (event.event_type === 'memory_retrieval') liveStatus.value = `已召回 ${event.payload.count} 条记忆`
-        if (event.event_type === 'model_metrics') liveMetrics.value = event.payload
-        if (event.event_type === 'error') liveStatus.value = event.payload.message
+        if (event.event_type === 'error') {
+          liveStatus.value = event.payload.message
+          liveError.value = event.payload.message
+        }
         if (event.event_type === 'cancelled') liveStatus.value = '任务已取消，请核对执行记录'
         if (event.event_type === 'approval_required') liveStatus.value = '等待人工审批'
       }, streamAbort.signal)
@@ -236,7 +277,7 @@ async function sendMessage() {
       mergeExecutionReports([executionResponse.data.execution])
     }
     const [detailResponse, listResponse] = await Promise.all([
-      getConversation(conversationId),
+      getConversation(conversationId, pageSize),
       listConversations({ offset: 0, limit: 100 }),
     ])
     conversations.value = listResponse.data
@@ -244,15 +285,16 @@ async function sendMessage() {
       currentConversationId.value === conversationId &&
       requestSequence === detailRequestSequence.value
     ) {
-      currentConversation.value = detailResponse.data
-        liveAnswer.value = ''
-      input.value = ''
+      mergeLatest(detailResponse.data)
+      if (input.value.trim() === message) input.value = ''
       await messageListRef.value?.scrollToBottom()
     }
   } catch {
-    // The backend stores no half exchange; keep the input so the user can retry.
+    if (!liveError.value) liveError.value = '对话未完成，请刷新会话核对执行结果。'
   } finally {
-      streamAbort = null
+    streamAbort = null
+    liveAnswer.value = ''
+    liveQuestion.value = ''
     sending.value = false
     stopExecutionPolling()
     await refreshExecutions(conversationId)
@@ -268,10 +310,39 @@ async function initialize() {
 
 async function reloadCurrentConversation(id = currentConversationId.value) {
   if (id === null) return
-  const response = await getConversation(id)
-  if (currentConversationId.value === id) currentConversation.value = response.data
+  const response = await getConversation(id, pageSize)
+  if (currentConversationId.value === id) mergeLatest(response.data)
   await refreshExecutions(id)
   ensureExecutionPolling(id)
+}
+
+function mergeLatest(detail: AgentConversationDetail) {
+  const saved = currentConversation.value
+  const latest = detail.messages ?? []
+  if (saved?.id !== detail.id || !saved.messages.length) {
+    hasOlderMessages.value = latest.length === pageSize
+    currentConversation.value = detail
+    return
+  }
+  const records = new Map(saved.messages.map(message => [message.id, message]))
+  for (const message of latest) records.set(message.id, message)
+  currentConversation.value = { ...detail, messages: [...records.values()].sort((a, b) => a.id - b.id) }
+}
+
+async function loadOlderHistory() {
+  const conversation = currentConversation.value
+  const first = conversation?.messages[0]
+  if (!conversation || !first || historyLoading.value || sending.value) return
+  historyLoading.value = true
+  try {
+    const { data } = await getOlderMessages(conversation.id, first.id, pageSize)
+    if (currentConversation.value?.id === conversation.id) {
+      currentConversation.value.messages = [...data, ...currentConversation.value.messages]
+      hasOlderMessages.value = data.length === pageSize
+    }
+  } finally {
+    historyLoading.value = false
+  }
 }
 
 async function refreshCurrentStatus() {
@@ -345,8 +416,9 @@ async function handleConfirmAction(action: AgentPendingAction) {
       '确认 Agent 写操作',
       { type: action.risk_level === 'HIGH' ? 'error' : 'warning', confirmButtonText: '确认执行', cancelButtonText: '返回' },
     )
-    await confirmPendingAction(conversationId, action.id)
-    ElMessage.success('操作已执行')
+    ensureExecutionPolling(conversationId)
+    const outcome = await confirmPendingAction(conversationId, action.id)
+    if (outcome.data.action.status === 'EXECUTED') ElMessage.success('业务操作已提交')
     await reloadCurrentConversation(conversationId)
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
@@ -380,7 +452,6 @@ onBeforeUnmount(() => { disposed = true; streamAbort?.abort(); stopExecutionPoll
   <section class="agent-page">
     <div class="agent-heading">
       <div>
-        <p class="agent-heading__eyebrow">AI AGENT</p>
         <h1><el-icon><ChatDotRound /></el-icon>智能调度助手</h1>
       </div>
       <el-button
@@ -400,8 +471,20 @@ onBeforeUnmount(() => { disposed = true; streamAbort?.abort(); stopExecutionPoll
       show-icon
       class="readonly-alert"
     />
+    <el-alert
+      v-if="liveError"
+      :title="liveError"
+      type="error"
+      :closable="false"
+      show-icon
+      class="readonly-alert"
+    />
 
-    <div class="agent-workspace">
+    <div class="mobile-tabs" aria-label="助手工作区">
+      <el-button :type="mobileTab === 'chat' ? 'primary' : 'default'" @click="mobileTab = 'chat'">对话</el-button>
+      <el-button :type="mobileTab === 'trace' ? 'primary' : 'default'" @click="mobileTab = 'trace'">Agent 调用链</el-button>
+    </div>
+    <div class="agent-workspace" :class="{ 'monitor-closed': !monitorOpen, 'mobile-trace': mobileTab === 'trace' }">
       <AgentConversationList
         :conversations="conversations"
         :current-conversation-id="currentConversationId"
@@ -417,7 +500,9 @@ onBeforeUnmount(() => { disposed = true; streamAbort?.abort(); stopExecutionPoll
             <strong>{{ currentConversation?.title ?? '新会话' }}</strong>
             <span>物流查询与安全确认操作</span>
           </div>
-          <el-tag type="success" effect="plain">确认后执行</el-tag>
+          <el-button class="monitor-toggle" text @click="monitorOpen = !monitorOpen">
+            {{ monitorOpen ? '收起链路' : '查看链路' }}
+          </el-button>
         </div>
 
         <AgentMessageList
@@ -425,6 +510,12 @@ onBeforeUnmount(() => { disposed = true; streamAbort?.abort(); stopExecutionPoll
           :messages="messages"
           :loading="conversationLoading"
           :responding="sending"
+          :live-question="liveQuestion"
+          :live-answer="liveAnswer"
+          :has-older="hasOlderMessages"
+          :history-loading="historyLoading"
+          @load-older="loadOlderHistory"
+          @request-publish="id => sendMessage(`确认发布派车方案 #${id}`)"
           :has-conversation="currentConversationId !== null"
           :pending-actions="pendingActions"
           :action-loading-id="actionLoadingId"
@@ -432,16 +523,21 @@ onBeforeUnmount(() => { disposed = true; streamAbort?.abort(); stopExecutionPoll
           @confirm-action="handleConfirmAction"
           @cancel-action="handleCancelAction"
         />
-        <p v-if="cancellationDisplay" role="status">{{ cancellationDisplay }}</p>
-        <AgentExecutionPanel :executions="executions" :resume-loading-id="resumeLoadingId" :cancel-pending="cancelLoadingId !== null"
-          :disabled="interactionLocked" :status-error="executionStatusError" @resume="handleResumeExecution" @cancel="handleCancelExecution" />
-        <p v-if="serverExecutionActive" class="execution-pending" role="status">服务端仍在执行当前任务，状态确认前暂停发送新请求。</p>
-        <p role="status">{{ liveStatus }}</p>
-        <p v-if="liveAnswer" style="white-space: pre-wrap">{{ liveAnswer }}</p>
-        <el-button v-if="sending" @click="stopStream">停止生成</el-button>
-        <details v-if="liveTrace"><summary>执行详情</summary><p>追踪标识：{{ liveTrace }}</p><pre>{{ liveMetrics }}</pre></details>
-        <AgentComposer v-model="input" :sending="sendBlocked" @send="sendMessage" />
+        <el-button v-if="sending" class="stop-stream" text @click="stopStream">停止生成</el-button>
+        <AgentComposer v-model="input" :sending="sendBlocked" @send="sendMessage()" />
       </main>
+      <section class="monitor-panel" aria-label="Agent 执行监控">
+        <header><strong>Agent 调用链</strong></header>
+        <div class="monitor-body">
+          <p v-if="liveStatus && !liveError" class="execution-pending" role="status">{{ liveStatus }}</p>
+          <small v-if="sending && liveTrace">当前追踪 {{ liveTrace.slice(0, 10) }}</small>
+          <p v-if="cancellationDisplay" class="execution-pending" role="status">{{ cancellationDisplay }}</p>
+          <p v-if="serverExecutionActive" class="execution-pending" role="status">当前任务仍在服务端执行。</p>
+          <p v-if="!executions.length && !executionStatusError && !liveStatus" class="execution-pending">发起对话后可查看本次运行。</p>
+          <AgentExecutionPanel :executions="executions" :resume-loading-id="resumeLoadingId" :cancel-pending="cancelLoadingId !== null"
+            :disabled="interactionLocked" :status-error="executionStatusError" @resume="handleResumeExecution" @cancel="handleCancelExecution" />
+        </div>
+      </section>
     </div>
   </section>
 </template>
@@ -457,14 +553,6 @@ onBeforeUnmount(() => { disposed = true; streamAbort?.abort(); stopExecutionPoll
   align-items: center;
   justify-content: space-between;
   margin-bottom: 16px;
-}
-
-.agent-heading__eyebrow {
-  margin: 0 0 6px;
-  color: #2f80ed;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 1.2px;
 }
 
 .agent-heading h1 {
@@ -485,7 +573,7 @@ onBeforeUnmount(() => { disposed = true; streamAbort?.abort(); stopExecutionPoll
   display: grid;
   height: calc(100vh - 218px);
   min-height: 500px;
-  grid-template-columns: 286px minmax(0, 1fr);
+  grid-template-columns: clamp(146px, 16%, 240px) minmax(0, 2fr) minmax(240px, 1fr);
   overflow: hidden;
   background: #fff;
   border: 1px solid #e4eaf2;
@@ -532,9 +620,25 @@ onBeforeUnmount(() => { disposed = true; streamAbort?.abort(); stopExecutionPoll
   font-size: 12px;
 }
 
-@media (max-width: 1100px) {
-  .agent-workspace {
-    grid-template-columns: 250px minmax(0, 1fr);
-  }
+.monitor-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid #e4eaf2; background: #f6f9fd; }
+.monitor-panel header { display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: baseline; padding: 20px 16px; color: #172b4d; border-bottom: 1px solid #e4eaf2; }
+.monitor-panel header small { color: #64748b; }
+.monitor-body { flex: 1; min-height: 0; overflow: auto; }
+.stop-stream { align-self: flex-end; margin-right: 14px; }
+.mobile-tabs { display: none; }
+@media (min-width: 1051px) {
+  .agent-workspace.monitor-closed { grid-template-columns: clamp(146px, 16%, 240px) minmax(0, 1fr); }
+  .monitor-closed .monitor-panel { display: none; }
+}
+@media (max-width: 1050px) {
+  .mobile-tabs { display: flex; margin-bottom: 8px; }
+  .monitor-toggle, .monitor-panel { display: none; }
+  .agent-workspace { grid-template-columns: minmax(115px, 21%) minmax(0, 1fr); }
+  .mobile-trace .chat-panel { display: none; }
+  .mobile-trace .monitor-panel { display: flex; }
+}
+@media (max-width: 650px) {
+  .agent-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: 125px minmax(0, 1fr); }
+  .agent-heading h1 { font-size: 20px; }
 }
 </style>

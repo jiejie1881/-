@@ -222,6 +222,13 @@ def _prepare(request, budget, endpoint, purpose):
     return outgoing, request_digest
 
 
+def _buffered_headers(response):
+    """Headers for a response whose body was already decoded by the upstream read."""
+    headers = [(name, value) for name, value in response.headers.multi_items()
+               if name.lower() not in {"content-encoding", "content-length"}]
+    return headers
+
+
 class BudgetedAsyncTransport(httpx.AsyncBaseTransport):
     def __init__(self, budget, endpoint, purpose, upstream=None, operation_id=None):
         self.budget, self.endpoint, self.purpose = budget, endpoint, purpose
@@ -248,7 +255,7 @@ class BudgetedAsyncTransport(httpx.AsyncBaseTransport):
                 pass  # Preserve upstream/cancellation error; IN_FLIGHT stays blocking.
             raise
         self.budget.finish(self.operation_id, 200 <= response.status_code < 300)
-        return httpx.Response(response.status_code, headers=response.headers, content=body, request=request)
+        return httpx.Response(response.status_code, headers=_buffered_headers(response), content=body, request=request)
 
     async def aclose(self):
         await self.upstream.aclose()
@@ -311,7 +318,7 @@ class BudgetedSyncTransport(httpx.BaseTransport):
                 pass
             raise
         self.budget.finish(self.operation_id, 200 <= response.status_code < 300)
-        return httpx.Response(response.status_code, headers=response.headers, content=body, request=request)
+        return httpx.Response(response.status_code, headers=_buffered_headers(response), content=body, request=request)
 
     def close(self):
         self.upstream.close()

@@ -1,1 +1,14 @@
-<view class="page"><view wx:if="{{error}}" class="error">{{error}}</view><view wx:if="{{!loading && !tasks.length}}" class="empty">今天暂无配送任务</view><view wx:for="{{tasks}}" wx:key="id" class="card" data-id="{{item.id}}" bindtap="openTask"><view class="row"><view class="task-title">{{item.route.name}} · 第{{item.trip_no}}趟</view><view class="status">{{item.status}}</view></view><view class="detail">{{item.period === 'MORNING' ? '上午' : '下午'}}｜{{item.stop_count}} 个门店｜载重 {{item.total_load}}｜{{item.highest_priority}}</view></view></view>
+<view class="page">
+  <view class="task-filters">
+    <button wx:for="{{filters}}" wx:key="id" size="mini" type="{{filter === item.id ? 'primary' : 'default'}}"
+      data-id="{{item.id}}" bindtap="selectFilter">{{item.label}}</button>
+  </view>
+  <view wx:if="{{error}}" class="error">{{error}}</view>
+  <view wx:elif="{{!loading && !visibleTasks.length}}" class="empty">当前分类暂无任务</view>
+  <view wx:for="{{visibleTasks}}" wx:key="id" class="card" data-id="{{item.id}}" bindtap="openTask">
+    <view class="row"><view class="task-title">#{{item.id}} · {{item.route.name}} · 第{{item.trip_no}}趟</view>
+      <view class="status">{{item.statusText}}</view></view>
+    <view class="detail">{{item.delivery_date}} {{item.period === 'MORNING' ? '上午' : '下午'}}｜{{item.stop_count}} 个门店｜{{item.total_load}} kg</view>
+    <view wx:if="{{item.failed_stop_count}}" class="error">{{item.failed_stop_count}} 站异常</view>
+  </view>
+</view>

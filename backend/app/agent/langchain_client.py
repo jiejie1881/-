@@ -8,8 +8,8 @@ from langchain_openai import ChatOpenAI
 from pydantic import ValidationError
 
 from app.agent.exceptions import (
+    AgentModelBudgetDeniedError,
     AgentModelConnectionError,
-    AgentModelConfigurationError,
     AgentModelResponseError,
     AgentModelTimeoutError,
 )
@@ -22,6 +22,18 @@ from app.agent.model_types import (
 )
 from app.agent.observability import no_automatic_trace
 from app.core.model_budget import BudgetDenied, BudgetedAsyncTransport, budget_for
+
+
+def _connection_error(error: BaseException) -> AgentModelConnectionError | AgentModelBudgetDeniedError:
+    # The OpenAI SDK wraps exceptions from custom transports.
+    for _ in range(8):
+        if isinstance(error, BudgetDenied):
+            return AgentModelBudgetDeniedError()
+        cause = error.__cause__ or error.__context__
+        if cause is None:
+            break
+        error = cause
+    return AgentModelConnectionError()
 
 
 class LangChainModelClient(OpenAICompatibleModelClient):
@@ -48,7 +60,7 @@ class LangChainModelClient(OpenAICompatibleModelClient):
             async with httpx.AsyncClient(timeout=self._settings.agent_timeout,
                                          transport=BudgetedAsyncTransport(budget_for(self._settings),
                                              f"{url.rstrip('/')}/chat/completions", "chat", self._transport,
-                                             self.operation_id),
+                                             self._request_operation_id()),
                                          event_hooks={"request": [attach_trace]}) as client:
                 chat = ChatOpenAI(model=model, api_key=key, base_url=url,
                                   timeout=self._settings.agent_timeout, max_retries=0,
@@ -73,7 +85,7 @@ class LangChainModelClient(OpenAICompatibleModelClient):
                 finish_reason=response.response_metadata.get("finish_reason"), token_usage=usage,
                 network_events=tuple(events))
         except BudgetDenied:
-            raise AgentModelConfigurationError("模型预算保护未通过，本次不允许调用模型") from None
+            raise AgentModelBudgetDeniedError() from None
         except openai.APITimeoutError as exc:
             cause, phase, seen = exc, "UNKNOWN", set()
             for _ in range(8):
@@ -90,8 +102,8 @@ class LangChainModelClient(OpenAICompatibleModelClient):
             error = AgentModelTimeoutError(phase=phase)
             error.network_events = tuple(events)
             raise error from None
-        except openai.APIConnectionError:
-            raise AgentModelConnectionError() from None
+        except openai.APIConnectionError as exc:
+            raise _connection_error(exc) from None
         except openai.APIStatusError as exc:
             raise AgentModelResponseError(self._safe_http_error_message(exc.response)) from None
         except (ValueError, TypeError, KeyError, IndexError, AttributeError, json.JSONDecodeError):
@@ -99,7 +111,6 @@ class LangChainModelClient(OpenAICompatibleModelClient):
 
     async def _stream_summary(self, messages):
         from app.agent.stream_events import emit
-        from uuid import uuid4
         model, key, url = self._validated_configuration()
         started = perf_counter()
         first = None
@@ -107,12 +118,17 @@ class LangChainModelClient(OpenAICompatibleModelClient):
             async with httpx.AsyncClient(timeout=self._settings.agent_timeout,
                 transport=BudgetedAsyncTransport(budget_for(self._settings),
                     f"{url.rstrip('/')}/chat/completions", 'chat_stream', self._transport,
-                    self.operation_id or uuid4().hex)) as client:
+                    self._request_operation_id())) as client:
                 chat = ChatOpenAI(model=model, api_key=key, base_url=url, max_retries=0,
                     http_socket_options=(), use_responses_api=False, http_async_client=client,
                     max_tokens=self.max_output_tokens or 2048, stream_usage=True)
                 aggregate = None
+                usage_metadata = None
                 async for chunk in chat.astream([self._serialize_message(m) for m in messages]):
+                    # OpenAI-compatible streams report request totals. Some
+                    # providers send more than one cumulative usage snapshot.
+                    if chunk.usage_metadata is not None:
+                        usage_metadata = chunk.usage_metadata
                     aggregate = chunk if aggregate is None else aggregate + chunk
                     if isinstance(chunk.content, str) and chunk.content:
                         if first is None:
@@ -120,7 +136,10 @@ class LangChainModelClient(OpenAICompatibleModelClient):
                         emit('token', {'text': chunk.content})
             if aggregate is None or aggregate.tool_calls or aggregate.invalid_tool_calls:
                 raise AgentModelResponseError()
-            usage = AgentTokenUsage.model_validate(aggregate.usage_metadata) if aggregate.usage_metadata else None
+            try:
+                usage = AgentTokenUsage.model_validate(usage_metadata) if usage_metadata is not None else None
+            except ValidationError:
+                usage = None
             elapsed = perf_counter() - started
             output = usage.output_tokens if usage else None
             in_price = self._settings.agent_input_price_per_million
@@ -136,10 +155,12 @@ class LangChainModelClient(OpenAICompatibleModelClient):
                 'input_price_per_million': in_price, 'output_price_per_million': out_price})
             return AgentModelResponse(content=aggregate.content, token_usage=usage)
         except BudgetDenied:
-            raise AgentModelConfigurationError('模型预算保护未通过，本次不允许流式调用') from None
+            raise AgentModelBudgetDeniedError() from None
         except openai.APITimeoutError:
             raise AgentModelTimeoutError() from None
-        except (openai.APIConnectionError, httpx.RequestError):
+        except openai.APIConnectionError as exc:
+            raise _connection_error(exc) from None
+        except httpx.RequestError:
             raise AgentModelConnectionError() from None
         except openai.APIStatusError:
             raise AgentModelResponseError() from None

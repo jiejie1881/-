@@ -9,13 +9,14 @@ from pydantic import BaseModel, Field, field_serializer
 
 from app.domain.enums import (
     DeliveryDemandStatus,
+    DeliveryFailureReason,
     DeliveryPeriod,
     DeliveryPriority,
     DeliveryStopStatus,
     DispatchPlanStatus,
 )
 from app.schemas.auto_dispatch import DispatchVehicleResponse
-from app.schemas.driver import DeliveryProofResponse, serialize_stop_utc
+from app.schemas.driver import DeliveryProofResponse, DriverLocationResponse, serialize_stop_utc
 
 
 class DispatchPlanSummaryResponse(BaseModel):
@@ -42,9 +43,11 @@ class PersistedDispatchOrderDetailResponse(BaseModel):
     delivery_status: DeliveryStopStatus
     receiver_name: str | None
     receiver_phone: str | None
+    arrived_at: datetime | None = None
     signed_at: datetime | None
+    failure_reason: DeliveryFailureReason | None = None
 
-    @field_serializer('signed_at')
+    @field_serializer('arrived_at', 'signed_at')
     def utc_signed_time(self,value):
         return serialize_stop_utc(value)
     driver_remark: str | None
@@ -62,6 +65,7 @@ class PersistedDispatchOrderResponse(BaseModel):
     actual_driver_id: int | None = None
     driver_username: str | None = None
     driver_name: str | None = None
+    driver_location: DriverLocationResponse | None = None
     vehicle: DispatchVehicleResponse
     period: DeliveryPeriod
     trip_no: int

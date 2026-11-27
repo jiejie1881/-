@@ -14,6 +14,12 @@ class AgentModelConfigurationError(AgentModelError):
         )
 
 
+class AgentModelBudgetDeniedError(AgentModelConfigurationError):
+    def __init__(self) -> None:
+        super().__init__("模型预算保护已拦截请求，本次未调用模型")
+        self.code = "AGENT_MODEL_BUDGET_DENIED"
+
+
 class AgentModelTimeoutError(AgentModelError):
     def __init__(self, *, phase: str = "UNKNOWN") -> None:
         self.timeout_phase = phase if phase in {"CONNECT", "READ", "WRITE", "POOL"} else "UNKNOWN"

@@ -148,10 +148,15 @@ def get_agent_conversation(
     current_user: CurrentUser,
     conversation_service: AgentConversationServiceDependency,
     pending_action_service: AgentPendingActionServiceDependency,
+    message_limit: int | None = Query(default=None, ge=1, le=100),
 ) -> AgentConversationDetailResponse:
-    conversation, messages = conversation_service.get_detail(
-        conversation_id, current_user.id
-    )
+    if message_limit is None:
+        conversation, messages = conversation_service.get_detail(conversation_id, current_user.id)
+    else:
+        conversation = conversation_service.get_owned(conversation_id, current_user.id)
+        messages = conversation_service.message_repository.list_recent_by_conversation_and_user(
+            conversation_id, current_user.id, message_limit,
+        )
     return AgentConversationDetailResponse(
         id=conversation.id,
         title=conversation.title,
@@ -275,7 +280,10 @@ async def confirm_agent_pending_action(
     resumed = await agent_service.resume_action(conversation_id, action_id, current_user, 'confirm')
     if resumed is not None:
         action = pending_action_service._get_owned(action_id, conversation_id, current_user.id, for_update=False)
-        return AgentPendingActionExecutionResponse(action=pending_action_service.snapshot(action), result=resumed)
+        return AgentPendingActionExecutionResponse(
+            action=pending_action_service.snapshot(action),
+            result=action.display_data.get('business_result', resumed),
+        )
     action, result = await pending_action_service.confirm(
         conversation_id, action_id, current_user
     )

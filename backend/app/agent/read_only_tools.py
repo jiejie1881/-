@@ -182,6 +182,8 @@ class GetDispatchPlanDetailTool(
             "orders": [
                 {
                     "order_id": order.id,
+                    "driver_id": order.actual_driver_id,
+                    "driver_name": order.driver_name or order.driver_username,
                     "vehicle": {
                         "id": order.vehicle.id,
                         "plate_number": order.vehicle.plate_number,
@@ -208,6 +210,14 @@ class GetDispatchPlanDetailTool(
                             },
                             "quantity": detail.quantity,
                             "status": _enum_value(detail.status),
+                            "delivery_status": _enum_value(detail.delivery_status),
+                            "arrived_at": detail.arrived_at,
+                            "signed_at": detail.signed_at,
+                            "failure_reason": _enum_value(detail.failure_reason),
+                            "proofs": [
+                                {"id": proof.id, "review_status": _enum_value(proof.review_status)}
+                                for proof in detail.proofs
+                            ],
                         }
                         for detail in order.details
                     ],

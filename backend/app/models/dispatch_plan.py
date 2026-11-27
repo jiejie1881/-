@@ -112,6 +112,9 @@ class DispatchOrder(Base):
     )
     driver_username_snapshot: Mapped[str | None] = mapped_column(String(100))
     driver_name_snapshot: Mapped[str | None] = mapped_column(String(100))
+    driver_latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6))
+    driver_longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6))
+    driver_location_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     plan: Mapped[DispatchPlan] = relationship(back_populates="orders")
     vehicle: Mapped["Vehicle"] = relationship()

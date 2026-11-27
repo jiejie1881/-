@@ -71,6 +71,8 @@ export interface AgentExecutionEvent {
   status: string
   elapsed_ms: number
   error_code?: string | null
+  timestamp?: string | null
+  parameters?: Record<string, string | number | boolean>
   input_fields: string[]
   output_fields: string[]
   parallel_group?: string | null
@@ -98,5 +100,14 @@ export interface AgentExecutionReport {
   recovery_reason?: string | null
   final_message?: string | null
   write_outcome?: 'CANCELLED_BEFORE_COMMIT' | 'COMMITTED' | 'COMPLETION_UNKNOWN' | null
+  model_calls?: {
+    phase: string
+    model: string | null
+    status: string
+    input_tokens: number | null
+    output_tokens: number | null
+    total_tokens?: number | null
+    elapsed_ms: number
+  }[]
   capabilities?: { tool: string; capability: string; hard_termination: boolean; scope: string }[]
 }

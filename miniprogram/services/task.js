@@ -5,6 +5,16 @@ const operations = require('../utils/operation')
 
 function getTodayTasks() { return request({ url: '/tasks/today' }) }
 function getTask(taskId) { return request({ url: '/tasks/' + taskId }) }
+function getRoadLeg(taskId, stopId, position) {
+  return request({
+    url: '/tasks/' + taskId + '/stops/' + stopId + '/road-leg',
+    method: 'POST',
+    data: position ? { position } : {},
+  })
+}
+function shareLocation(taskId, position) {
+  return request({ url: '/tasks/' + taskId + '/location', method: 'PUT', data: position })
+}
 function startTask(taskId) { return request({ url: '/tasks/' + taskId + '/start', method: 'POST' }) }
 function completeTask(taskId) { return request({ url: '/tasks/' + taskId + '/complete', method: 'POST' }) }
 function getStop(taskId, stopId) { return request({ url: '/tasks/' + taskId + '/stops/' + stopId }) }
@@ -101,4 +111,4 @@ function getHistory(params) {
   return request({ url: '/tasks/history' + (query ? '?' + query : '') })
 }
 
-module.exports = { getTodayTasks, getTask, startTask, completeTask, getStop, arriveStop, signStop, failStop, uploadProof, downloadProof, hydrateProofs, getHistory, getOperation }
+module.exports = { getTodayTasks, getTask, getRoadLeg, shareLocation, startTask, completeTask, getStop, arriveStop, signStop, failStop, uploadProof, downloadProof, hydrateProofs, getHistory, getOperation }

@@ -65,6 +65,12 @@ const validationIssues = ref<ApiErrorIssue[]>([])
 
 const planId = computed(() => Number(route.params.planId))
 
+const deliveryProgress = computed(() => {
+  const stops = plan.value?.orders.flatMap(order => order.details) ?? []
+  const signed = stops.filter(stop => stop.delivery_status === 'SIGNED').length
+  return { total: stops.length, signed, failed: stops.filter(stop => stop.delivery_status === 'FAILED').length }
+})
+
 const statusMeta: Record<
   DispatchPlanStatus,
   {
@@ -373,6 +379,7 @@ onMounted(loadPlan)
           <el-button class="back-button" :icon="ArrowLeft" circle @click="goBack" />
           <div>
             <p class="page-heading__eyebrow">派车中心 / 方案详情</p>
+            <el-button v-if="plan.status === 'PUBLISHED'" :loading="loading" @click="loadPlan">刷新配送进度</el-button>
             <el-button @click="router.push({ name: 'dispatch-quality', query: { planId } })">查看调度质量评分</el-button>
             <p v-if="qualitySnapshot">评分快照：{{ qualitySnapshot.total_score ?? '无法评分' }} · 等级 {{ qualitySnapshot.grade ?? '—' }} · 发布校验 {{ qualitySnapshot.publication_validation }} · {{ qualitySnapshot.generated_at }}（非实时，调整后请重新评分）</p>
             <p v-if="qualityError">{{ qualityError }}</p>
@@ -522,6 +529,11 @@ onMounted(loadPlan)
         </div>
       </div>
 
+      <div v-if="plan.status === 'PUBLISHED' && deliveryProgress.total" class="status-banner">
+        <strong>已签收 {{ deliveryProgress.signed }} / {{ deliveryProgress.total }}
+          （{{ Math.round(100 * deliveryProgress.signed / deliveryProgress.total) }}%）</strong>
+        <span>异常 {{ deliveryProgress.failed }} 站</span>
+      </div>
       <DispatchRouteMap v-if="plan.orders.some((order) => order.details.some((detail) => detail.store_latitude && detail.store_longitude))" :orders="plan.orders" />
 
       <div class="section-heading">
@@ -586,6 +598,11 @@ onMounted(loadPlan)
             <div><span>车辆</span><strong>{{ order.vehicle.plate_number }}</strong><small>{{ order.vehicle.code }}</small></div>
             <div><span>车型</span><strong>{{ typeLabel(order.vehicle.vehicle_type_code,order.vehicle.vehicle_type_name) }}</strong><small>{{ order.vehicle.vehicle_type_code }}</small></div>
             <div><span>线路</span><strong>{{ order.route.name }}</strong><small>{{ order.route.code }}</small></div>
+            <div v-if="order.driver_location">
+              <span>司机最近共享的位置</span>
+              <strong>{{ order.driver_location.latitude }}, {{ order.driver_location.longitude }}</strong>
+              <small>{{ new Date(order.driver_location.recorded_at).toLocaleString() }} · GCJ-02</small>
+            </div>
             <div><span>总载重</span><strong class="load-value">{{ formatQuantity(order.total_load) }}</strong><small>本趟明细合计</small></div>
           </div>
 

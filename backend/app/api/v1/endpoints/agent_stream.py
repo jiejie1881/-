@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from fastapi import Query, Header
 from fastapi.responses import StreamingResponse
+from app.agent.exceptions import AgentModelBudgetDeniedError
 from app.api.auth_dependencies import CurrentUser
 from app.api.agent_dependencies import AgentConversationServiceDependency, AgentServiceDependency
 from app.agent.tool_execution import AgentToolContext
@@ -68,6 +69,9 @@ async def stream_message(conversation_id: int, data: AgentChatRequest, current_u
             if not queue.full():
                 publish('cancelled', {'cleanup': '查看持久化执行记录确认工具清理状态'})
             raise
+        except AgentModelBudgetDeniedError as exc:
+            if not queue.full():
+                publish('error', {'code': exc.code, 'message': exc.message})
         except Exception:
             if not queue.full():
                 publish('error', {'code': 'AGENT_RUN_FAILED', 'message': '任务未完成，请查看执行记录后重试'})
@@ -122,13 +126,21 @@ def read_stream_events(conversation_id: int, message_id: str, current_user: Curr
 @router.get('/{conversation_id}/messages/page')
 def message_page(conversation_id: int, current_user: CurrentUser,
     conversation_service: AgentConversationServiceDependency,
-    offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100)):
+    offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100),
+    before_id: int | None = Query(default=None, gt=0)):
     from sqlalchemy import select
     from app.models.agent_conversation import AgentConversationMessage
     conversation_service.get_owned(conversation_id, current_user.id)
-    rows = conversation_service.session.scalars(select(AgentConversationMessage).where(
-        AgentConversationMessage.conversation_id == conversation_id).order_by(
-        AgentConversationMessage.id).offset(offset).limit(limit)).all()
+    query = select(AgentConversationMessage).where(AgentConversationMessage.conversation_id == conversation_id)
+    if before_id is None:
+        rows = conversation_service.session.scalars(
+            query.order_by(AgentConversationMessage.id).offset(offset).limit(limit)
+        ).all()
+    else:
+        rows = conversation_service.session.scalars(
+            query.where(AgentConversationMessage.id < before_id)
+            .order_by(AgentConversationMessage.id.desc()).limit(limit)
+        ).all()[::-1]
     return [{'id': row.id, 'role': row.role, 'content': row.content, 'created_at': row.created_at} for row in rows]
 
 

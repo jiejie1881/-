@@ -3,6 +3,7 @@ import { readAgentStream, type AgentStreamEvent } from '@/utils/agentStream'
 import type {
   AgentConversation,
   AgentConversationDetail,
+  AgentConversationMessage,
   AgentSendMessageResponse,
   AgentStatelessChatResponse,
   AgentPendingActionExecutionResponse,
@@ -21,8 +22,16 @@ export function listConversations(params: { offset?: number; limit?: number } = 
   return http.get<AgentConversation[]>('/agent/conversations', { params })
 }
 
-export function getConversation(conversationId: number) {
-  return http.get<AgentConversationDetail>(`/agent/conversations/${conversationId}`)
+export function getConversation(conversationId: number, messageLimit?: number) {
+  return http.get<AgentConversationDetail>(`/agent/conversations/${conversationId}`, {
+    params: { message_limit: messageLimit },
+  })
+}
+
+export function getOlderMessages(conversationId: number, beforeId: number, limit: number) {
+  return http.get<AgentConversationMessage[]>(`/agent/conversations/${conversationId}/messages/page`, {
+    params: { before_id: beforeId, limit },
+  })
 }
 
 export function getAgentExecutions(conversationId: number) {

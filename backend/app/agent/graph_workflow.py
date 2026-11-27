@@ -325,7 +325,10 @@ class AgentWorkflow:
         service = self.service.pending_action_service
         if state['decision'] == 'confirm':
             service.require_writes_enabled()
-            action, result = await service.confirm(self.context.conversation_id, action_id, self.context.current_user)
+            execution_context = {"execution_id": state["execution_id"]} if state.get("execution_id") else {}
+            action, result = await service.confirm(
+                self.context.conversation_id, action_id, self.context.current_user, **execution_context,
+            )
             data = result.data
         else:
             action = service.cancel(self.context.conversation_id, action_id, self.context.current_user)

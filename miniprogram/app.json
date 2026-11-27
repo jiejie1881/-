@@ -28,6 +28,10 @@
       { "pagePath": "pages/profile/index", "text": "我的" }
     ]
   },
+  "permission": {
+    "scope.userLocation": { "desc": "查看您与当前配送门店的位置关系" }
+  },
+  "requiredPrivateInfos": ["getLocation"],
   "style": "v2",
   "sitemapLocation": "sitemap.json"
 }

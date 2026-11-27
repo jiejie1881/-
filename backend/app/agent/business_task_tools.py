@@ -18,6 +18,10 @@ class DayArgs(StrictToolArgs):
     date: date
 
 
+class DemandDetailQuery(StrictToolArgs):
+    demand_id: int = Field(gt=0)
+
+
 class VehicleQuery(PaginatedToolArgs):
     pass
 
@@ -32,6 +36,7 @@ class ExceptionCasesQuery(PaginatedToolArgs):
 
 EXTRA_DEFINITIONS = tuple(AgentToolDefinition(name=name,description=description,arguments_schema=schema)
     for name,description,schema in [
+        ('get_delivery_demand','按真实需求编号查询配送需求、门店、日期、时段、数量、优先级和状态。',DemandDetailQuery),
         ('list_vehicles','分页查询车辆及车型、额定载重和运营状态；不修改车辆。',VehicleQuery),
         ('list_drivers','查询指定日期司机状态、出勤及排班摘要，不包含电话或凭据。',DayArgs),
         ('list_transport_tasks','查询指定日期各版本方案中的运输任务，返回方案状态，不将草稿当成正式任务。',DayArgs),
@@ -51,6 +56,15 @@ class BusinessProjectionTool(AgentToolExecutor):
     def _execute(self,arguments,context):
         from app.services.dispatch_plan_service import DispatchPlanService
         from app.services.driver_scheduling_service import DriverSchedulingService
+        if self.name == 'get_delivery_demand':
+            from app.services.delivery_demand_service import DeliveryDemandService
+
+            row = DeliveryDemandService(self.session).get(arguments.demand_id)
+            return {
+                "id": row.id, "date": row.date, "period": row.period, "quantity": row.quantity,
+                "priority": row.priority, "status": row.status, "store_id": row.store_id,
+                "store_name": row.store.name,
+            }
         if self.name=='list_vehicles':
             from app.services.vehicle_service import VehicleService
             rows=VehicleService(self.session).list(arguments.offset,arguments.limit)
@@ -122,41 +136,46 @@ class BusinessProjectionTool(AgentToolExecutor):
         return self._candidate(arguments.date,snapshot)
 
     def _candidate(self,day,snapshot):
-        from app.dispatch_engine.dispatch_engine import DispatchEngine
-        from app.repositories.dispatch_engine_repository import DispatchEngineRepository
-        from app.schemas.dispatch_candidate import CandidateTrip, CandidateUnassigned, DispatchCandidate
-        from app.services.dispatch_context_service import DispatchContextService
-        from app.services.dispatch_candidate_validation_service import DispatchCandidateValidator
-        data=DispatchEngineRepository(self.session).load(day)
-        shifts={(s.vehicle_id,s.period):s for s in snapshot.shifts if s.available}
-        counts=Counter();trips=[];unassigned_reasons={}
-        for period in DeliveryPeriod:
-            eligible=[replace(v,daily_trip_limit=v.daily_trip_limit-counts[v.id] if v.daily_trip_limit else None)
-                for v in data.vehicles if (v.id,period) in shifts and
-                (v.daily_trip_limit is None or counts[v.id]<v.daily_trip_limit)]
-            result=DispatchEngine().dispatch(replace(data,vehicles=tuple(eligible),
-                demands=tuple(d for d in data.demands if d.period==period)))
-            for item in result.unassigned_demands:
-                unassigned_reasons[item.demand.id]='；'.join(item.reasons)
-            if not eligible:
-                codes=sorted({s.violation_code for s in snapshot.shifts if s.period==period and not s.available and s.violation_code})
-                for d in data.demands:
-                    if d.period==period:unassigned_reasons[d.id]='无通过司机/车辆可用性校验的车辆；'+','.join(codes)
-            for t in result.trips:
-                counts[t.vehicle.id]+=1
-                trips.append(CandidateTrip(vehicle_id=t.vehicle.id,driver_id=shifts[t.vehicle.id,period].driver_id,
-                    period=period,trip_no=t.trip_no,route_id=t.route.id,demand_ids=tuple(d.demand.id for d in t.demands)))
-        assigned={i for t in trips for i in t.demand_ids}
-        candidate=DispatchCandidate(candidate_id=uuid4().hex,delivery_date=day,snapshot_version=snapshot.snapshot_version,
-            trips=tuple(trips),unassigned=tuple(CandidateUnassigned(demand_id=d.id,
-                explanation=(unassigned_reasons.get(d.id) or '未满足现有调度约束，请检查运力与业务配置')[:1000])
-                for d in snapshot.demands if d.schedulable and d.id not in assigned),
-            planning_explanation='复用现有DispatchEngine，并以DispatchCandidateValidator校验载重、线路、地形、时段、司机、车辆出勤及日趟次约束。')
-        validation=DispatchCandidateValidator().validate(candidate,snapshot,
-            current_context=DispatchContextService(self.session).load(day))
+        candidate, validation = build_dispatch_candidate(self.session, day, snapshot)
         return dict(candidate=candidate.model_dump(mode='json'),validation=validation.model_dump(mode='json'),
                     persisted=False,published=False,requires_manual_adoption=True,
                     constraint_authority='DispatchEngine + DispatchCandidateValidator',policy_version=snapshot.policy_version)
+
+
+def build_dispatch_candidate(session, day, snapshot):
+    from app.dispatch_engine.dispatch_engine import DispatchEngine
+    from app.repositories.dispatch_engine_repository import DispatchEngineRepository
+    from app.schemas.dispatch_candidate import CandidateTrip, CandidateUnassigned, DispatchCandidate
+    from app.services.dispatch_context_service import DispatchContextService
+    from app.services.dispatch_candidate_validation_service import DispatchCandidateValidator
+    data=DispatchEngineRepository(session).load(day)
+    shifts={(s.vehicle_id,s.period):s for s in snapshot.shifts if s.available}
+    counts=Counter();trips=[];unassigned_reasons={}
+    for period in DeliveryPeriod:
+        eligible=[replace(v,daily_trip_limit=v.daily_trip_limit-counts[v.id] if v.daily_trip_limit else None)
+            for v in data.vehicles if (v.id,period) in shifts and
+            (v.daily_trip_limit is None or counts[v.id]<v.daily_trip_limit)]
+        result=DispatchEngine().dispatch(replace(data,vehicles=tuple(eligible),
+            demands=tuple(d for d in data.demands if d.period==period)))
+        for item in result.unassigned_demands:
+            unassigned_reasons[item.demand.id]='；'.join(item.reasons)
+        if not eligible:
+            codes=sorted({s.violation_code for s in snapshot.shifts if s.period==period and not s.available and s.violation_code})
+            for d in data.demands:
+                if d.period==period:unassigned_reasons[d.id]='无通过司机/车辆可用性校验的车辆；'+','.join(codes)
+        for t in result.trips:
+            counts[t.vehicle.id]+=1
+            trips.append(CandidateTrip(vehicle_id=t.vehicle.id,driver_id=shifts[t.vehicle.id,period].driver_id,
+                period=period,trip_no=t.trip_no,route_id=t.route.id,demand_ids=tuple(d.demand.id for d in t.demands)))
+    assigned={i for t in trips for i in t.demand_ids}
+    candidate=DispatchCandidate(candidate_id=uuid4().hex,delivery_date=day,snapshot_version=snapshot.snapshot_version,
+        trips=tuple(trips),unassigned=tuple(CandidateUnassigned(demand_id=d.id,
+            explanation=(unassigned_reasons.get(d.id) or '未满足现有调度约束，请检查运力与业务配置')[:1000])
+            for d in snapshot.demands if d.schedulable and d.id not in assigned),
+        planning_explanation='复用现有DispatchEngine，并以DispatchCandidateValidator校验载重、线路、地形、时段、司机、车辆出勤及日趟次约束。')
+    validation=DispatchCandidateValidator().validate(candidate,snapshot,
+        current_context=DispatchContextService(session).load(day))
+    return candidate, validation
 
 
 def build_business_task_executors(session):

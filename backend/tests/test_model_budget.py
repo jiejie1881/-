@@ -349,3 +349,36 @@ def test_normal_health_and_master_read_do_not_require_ai(client, tmp_path):
         assert client.get("/health/ready").status_code == 200
         assert client.get("/api/v1/stores").status_code == 200
     assert not (tmp_path / ModelBudget.FILENAME).exists()
+
+
+def test_encoded_upstream_body_is_not_decoded_twice(tmp_path):
+    """A compressed provider response must reach the caller already decoded exactly once."""
+    import gzip
+    budget = make_budget(tmp_path, max_calls=2)
+    payload = {"choices": [{"message": {"role": "assistant", "content": "你好，这是压缩响应"}}]}
+
+    def handler(request):
+        raw = gzip.compress(json.dumps(payload, ensure_ascii=False).encode())
+        return httpx.Response(200, headers={"content-encoding": "gzip", "content-type": "application/json"},
+                              content=raw)
+
+    transport = BudgetedAsyncTransport(budget, "https://model.example/v1/chat/completions", "chat",
+                                       httpx.MockTransport(handler), "stable-encoding")
+    request = httpx.Request("POST", transport.endpoint, json={"model": "m", "messages": [], "max_tokens": 8})
+    response = asyncio.run(transport.handle_async_request(request))
+    assert response.json() == payload
+
+
+def test_encoded_sync_upstream_body_is_not_decoded_twice(tmp_path):
+    import gzip
+    budget = make_budget(tmp_path, max_calls=2)
+    payload = {"data": [{"index": 0, "embedding": [1, 2]}]}
+
+    def handler(request):
+        raw = gzip.compress(json.dumps(payload).encode())
+        return httpx.Response(200, headers={"content-encoding": "gzip"}, content=raw)
+
+    transport = BudgetedSyncTransport(budget, "https://model.example/v1/embeddings", "embedding",
+                                      httpx.MockTransport(handler), "stable-encoding-sync")
+    request = httpx.Request("POST", transport.endpoint, json={"input": ["synthetic"]})
+    assert transport.handle_request(request).json() == payload

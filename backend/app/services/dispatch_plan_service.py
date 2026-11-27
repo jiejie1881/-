@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
@@ -36,7 +36,7 @@ from app.schemas.dispatch_plan import (
     PersistedUnassignedDemandResponse,
 )
 from app.schemas.dispatch_validation import DispatchValidationRequest
-from app.schemas.driver import DeliveryProofResponse
+from app.schemas.driver import DeliveryProofResponse, DriverLocationResponse
 from app.services.audit_log_service import AuditAction, AuditLogService
 from app.services.delivery_demand_status_service import DeliveryDemandStatusService
 from app.services.dispatch_plan_publication_validator import (
@@ -643,6 +643,20 @@ class DispatchPlanService:
             updated_at=plan.updated_at,
         )
 
+    @staticmethod
+    def _recent_driver_location(order: DispatchOrder, plan_status: DispatchPlanStatus) -> DriverLocationResponse | None:
+        recorded_at = order.driver_location_at
+        if (plan_status != DispatchPlanStatus.PUBLISHED or recorded_at is None
+                or order.driver_latitude is None or order.driver_longitude is None
+                or not any(detail.delivery_demand.status == DeliveryDemandStatus.DELIVERING
+                           for detail in order.details)):
+            return None
+        if datetime.now(UTC) - recorded_at.replace(tzinfo=UTC) > timedelta(minutes=5):
+            return None
+        return DriverLocationResponse(
+            latitude=order.driver_latitude, longitude=order.driver_longitude, recorded_at=recorded_at,
+        )
+
     def _to_detail(self, plan: DispatchPlan) -> DispatchPlanDetailResponse:
         return DispatchPlanDetailResponse(
             **self._to_summary(plan).model_dump(),
@@ -652,6 +666,7 @@ class DispatchPlanService:
                     actual_driver_id=order.actual_driver_id,
                     driver_username=order.driver_username_snapshot,
                     driver_name=order.driver_name_snapshot,
+                    driver_location=self._recent_driver_location(order, plan.status),
                     id=order.id,
                     vehicle=DispatchVehicleResponse(
                         id=order.vehicle.id,
@@ -685,7 +700,9 @@ class DispatchPlanService:
                             delivery_status=detail.delivery_status,
                             receiver_name=detail.receiver_name,
                             receiver_phone=detail.receiver_phone,
+                            arrived_at=detail.arrived_at,
                             signed_at=detail.signed_at,
+                            failure_reason=detail.failure_reason,
                             driver_remark=detail.driver_remark,
                             proofs=[DeliveryProofResponse.model_validate(proof, from_attributes=True) for proof in sorted(detail.proofs, key=lambda item: item.id)],
                         )

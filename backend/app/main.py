@@ -58,21 +58,98 @@ def readiness(db: DbSession):
     return {'status':'ready','database':'available'}
 
 
+def _agent_probe() -> dict[str, str]:
+    """One minimal paid call that distinguishes the failure classes on demand.
+
+    Never returns or logs the configured API key; the upstream response body is
+    reduced to an error class and a short sanitized detail.
+    """
+    import asyncio
+    from uuid import uuid4
+
+    from app.agent.exceptions import (
+        AgentModelConfigurationError,
+        AgentModelConnectionError,
+        AgentModelResponseError,
+        AgentModelTimeoutError,
+    )
+    from app.agent.langchain_client import LangChainModelClient
+    from app.agent.model_types import AgentMessageRole, AgentModelMessage
+
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "ping",
+            "description": "health probe",
+            "parameters": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
+        },
+    }
+    client = LangChainModelClient(settings=settings, max_output_tokens=32,
+                                  operation_id=f"health-probe:{uuid4().hex}")
+    message = AgentModelMessage(role=AgentMessageRole.USER, content="请调用 ping 工具，ok=true")
+    try:
+        asyncio.run(client.chat([message], [tool]))
+    except AgentModelConfigurationError as exc:
+        text = str(exc)
+        if "预算" in text:
+            return {"error_code": "BUDGET_DENIED", "detail": "模型预算保护拒绝，未发生模型调用"}
+        return {"error_code": "CONFIG_MISSING", "detail": text[:200]}
+    except AgentModelConnectionError:
+        return {"error_code": "SERVICE_UNAVAILABLE", "detail": "无法连接模型服务"}
+    except AgentModelTimeoutError:
+        return {"error_code": "SERVICE_UNAVAILABLE", "detail": "模型服务调用超时"}
+    except AgentModelResponseError as exc:
+        text = str(exc)
+        if "认证失败" in text or "AGENT_API_KEY" in text:
+            return {"error_code": "AUTH_FAILED", "detail": text[:200]}
+        if "不存在或不可用" in text or "AGENT_MODEL" in text:
+            return {"error_code": "MODEL_NOT_FOUND", "detail": text[:200]}
+        if "接口不存在" in text:
+            return {"error_code": "SERVICE_UNAVAILABLE", "detail": text[:200]}
+        if "无效工具参数" in text:
+            return {"error_code": "TOOL_CALLING_UNSUPPORTED", "detail": text[:200]}
+        return {"error_code": "SERVICE_UNAVAILABLE", "detail": text[:200]}
+    return {"error_code": "READY", "detail": "模型调用与工具调用成功"}
+
+
 @app.get('/health/agent', tags=['system'])
-def agent_readiness():
+def agent_readiness(probe: bool = False):
     """Configuration readiness never implies a successful paid model call."""
     import importlib.util
-    configured = bool(settings.agent_provider and settings.agent_model and settings.agent_api_key)
+
+    from app.agent.model_client import OpenAICompatibleModelClient
+
+    provider = (settings.agent_provider or '').strip()
     dependencies = {name: importlib.util.find_spec(name) is not None
                     for name in ('langchain', 'langgraph', 'chromadb')}
-    ready = configured and all(dependencies.values())
-    return JSONResponse(status_code=200 if ready else 503, content={
-        'status': 'configured' if ready else 'not_ready',
-        'model_configured': configured, 'model_call': 'NOT_RUN',
-        'dependencies': dependencies, 'graph_execution': 'NOT_RUN',
-        'mcp_connection': 'NOT_RUN', 'rag_retrieval': 'NOT_RUN',
+    if not provider or not settings.agent_model or not settings.agent_api_key:
+        config_code = 'CONFIG_MISSING'
+    elif provider not in OpenAICompatibleModelClient.SUPPORTED_PROVIDERS:
+        config_code = 'PROVIDER_MISMATCH'
+    else:
+        config_code = 'READY'
+    dependency_code = 'DEPENDENCY_MISSING' if not all(dependencies.values()) else 'READY'
+    error_code = config_code if config_code != 'READY' else dependency_code
+    payload = {
+        'status': 'configured' if error_code == 'READY' else 'not_ready',
+        'error_code': error_code,
+        'model_configured': config_code == 'READY',
+        'model_call': 'NOT_RUN',
+        'dependencies': dependencies,
+        'graph_execution': 'NOT_RUN',
+        'mcp_connection': 'NOT_RUN',
+        'rag_retrieval': 'NOT_RUN',
         'memory_enabled': settings.agent_memory_enabled,
-        'langsmith_enabled': settings.langsmith_tracing})
+        'langsmith_enabled': settings.langsmith_tracing,
+    }
+    if probe and error_code == 'READY':
+        outcome = _agent_probe()
+        payload['probe'] = outcome
+        payload['model_call'] = 'PASS' if outcome['error_code'] == 'READY' else outcome['error_code']
+        if outcome['error_code'] != 'READY':
+            payload['status'] = 'not_ready'
+            payload['error_code'] = outcome['error_code']
+    return JSONResponse(status_code=200 if payload['status'] == 'configured' else 503, content=payload)
 
 
 @app.get('/api/v1/system/metrics', dependencies=[Depends(require_admin)], include_in_schema=False)

@@ -1,9 +1,12 @@
-from datetime import date
+from datetime import UTC, date, datetime
+
+from sqlalchemy import select
 
 from sqlalchemy.orm import Session
 
 from app.core.business_clock import business_today
-from app.domain.enums import DeliveryDemandStatus, DeliveryPriority, DriverTaskStatus
+from app.core.config import get_settings
+from app.domain.enums import DeliveryDemandStatus, DeliveryPriority, DeliveryStopStatus, DispatchPlanStatus, DriverTaskStatus
 from app.domain.exceptions import BusinessError, ConflictError, NotFoundError
 from app.models.dispatch_plan import DispatchOrder
 from app.models.user import User
@@ -14,6 +17,9 @@ from app.schemas.driver import (
     DeliveryStopFailRequest,
     DeliveryStopSignRequest,
     DriverProfileResponse,
+    DriverMapOrigin,
+    DriverLocationInput,
+    DriverLocationResponse,
     DriverRouteResponse,
     DriverTaskDetailResponse,
     DriverTaskPageResponse,
@@ -22,6 +28,8 @@ from app.schemas.driver import (
     DriverVehicleResponse,
 )
 from app.services.delivery_stop_service import DeliveryStopService
+from app.services.audit_log_service import AuditLogService
+from app.services.driver_leave_service import DriverLeaveService
 from app.services.dispatch_plan_service import DispatchPlanService
 from app.services.driver_scheduling_service import DriverSchedulingService
 
@@ -109,6 +117,27 @@ class DriverService:
         )
         return self.get_task(task_id, current_user)
 
+    def share_location(
+        self, task_id: int, data: DriverLocationInput, actor: User,
+    ) -> DriverLocationResponse:
+        DriverLeaveService(self.session).lock_resources()
+        order = self._owned_order(task_id, actor.id)
+        self.session.scalar(select(DispatchOrder.id).where(DispatchOrder.id == order.id).with_for_update())
+        if order.plan.status != DispatchPlanStatus.PUBLISHED or self._task_status(order) != DriverTaskStatus.DELIVERING:
+            raise ConflictError("仅执行中的已发布任务可以共享位置")
+        previous = order.driver_location_at
+        if (previous is not None and order.driver_latitude == data.latitude
+                and order.driver_longitude == data.longitude
+                and datetime.now(UTC).timestamp() - previous.replace(tzinfo=UTC).timestamp() < 10):
+            return DriverLocationResponse(**data.model_dump(), recorded_at=previous)
+        recorded_at = datetime.now(UTC)
+        order.driver_latitude = data.latitude
+        order.driver_longitude = data.longitude
+        order.driver_location_at = recorded_at
+        AuditLogService(self.session).add(actor, "DRIVER_LOCATION_SHARED", "DispatchOrder", order.id)
+        self.session.commit()
+        return DriverLocationResponse(**data.model_dump(), recorded_at=recorded_at)
+
     def get_stop(
         self, task_id: int, stop_id: int, current_user: User
     ) -> DriverTaskStopResponse:
@@ -181,6 +210,7 @@ class DriverService:
             total_load=order.total_load,
             status=cls._task_status(order),
             stop_count=len(order.details),
+            failed_stop_count=sum(item.delivery_status == DeliveryStopStatus.FAILED for item in order.details),
             highest_priority=cls._highest_priority(order),
         )
 
@@ -188,8 +218,17 @@ class DriverService:
     def _detail(cls, order: DispatchOrder) -> DriverTaskDetailResponse:
         summary = cls._summary(order)
         details = sorted(order.details, key=lambda item: item.id)
+        settings = get_settings()
+        origin = None
+        if settings.dispatch_origin_latitude is not None and settings.dispatch_origin_longitude is not None:
+            origin = DriverMapOrigin(
+                name=settings.dispatch_origin_name or "配送中心",
+                latitude=settings.dispatch_origin_latitude, longitude=settings.dispatch_origin_longitude,
+            )
         return DriverTaskDetailResponse(
             **summary.model_dump(),
+            origin=origin,
+            coordinate_source="DEMO_PRESET" if settings.dispatch_map_demo_coordinates else "STORE_MASTER",
             vehicle=cls._vehicle_response(order.vehicle),
             stops=[cls._stop_response(item, index) for index, item in enumerate(details, start=1)],
         )

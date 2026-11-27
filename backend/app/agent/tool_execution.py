@@ -55,6 +55,7 @@ class AgentToolContext:
     conversation_id: int | None = None
     pending_action_id: int | None = None
     memory_context: str = ''
+    execution_id: str | None = None
 
 
 class AgentToolResult(BaseModel):

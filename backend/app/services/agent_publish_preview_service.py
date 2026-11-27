@@ -37,7 +37,7 @@ class AgentPublishPreviewService:
     def __init__(self, session: Session):
         self.session = session
 
-    def preview(self, plan_id: int, actor) -> dict:
+    def preview(self, plan_id: int, actor, *, include_receipt: bool = True) -> dict:
         if not actor.is_active or not has_permission(actor.role, Permission.DISPATCH_WRITE):
             raise PermissionDeniedError()
         plan = DispatchPlanRepository(self.session).get(plan_id)
@@ -64,5 +64,5 @@ class AgentPublishPreviewService:
             "can_confirm_publish": can_confirm,
             "can_adjust_draft": get_settings().agent_draft_accept_enabled and has_permission(actor.role,Permission.AGENT_DRAFT_ACCEPT) and not stale,
             "confirmation_receipt": issue_publish_receipt(
-                plan, actor, current.snapshot_version, digest, get_settings()) if can_confirm else None,
+                plan, actor, current.snapshot_version, digest, get_settings()) if can_confirm and include_receipt else None,
         }

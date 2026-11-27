@@ -168,11 +168,15 @@ def test_pending_creation_denied_even_with_explicit_write_definition(client, ses
     assert counts(session) == before
 
 
-def test_opt_in_registry_keeps_both_hitl_contracts(monkeypatch):
+def test_opt_in_registry_keeps_all_hitl_contracts(monkeypatch):
     monkeypatch.setattr(get_settings(), 'agent_write_tools_enabled', True)
     definitions = AgentToolRegistry().list_definitions()
-    assert len(definitions) == 9
+    assert len([definition for definition in definitions if definition.read_only]) == 7
     assert all(d.requires_confirmation for d in definitions if not d.read_only)
+    assert {d.name for d in definitions if not d.read_only} == {
+        'move_delivery_demand', 'cancel_dispatch_plan', 'propose_create_delivery_demand',
+        'create_delivery_demands', 'generate_dispatch_draft', 'publish_dispatch_plan',
+    }
 
 
 def test_pending_status_cannot_be_used_as_confirmation(client, session, monkeypatch):

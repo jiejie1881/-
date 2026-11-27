@@ -23,6 +23,18 @@ const nodes: Record<string, string> = {
   approval: '人工审批', execute: '确认操作', failure: '任务停止',
   recovery: '恢复检查', retry: '重试检查',
 }
+const tools: Record<string, string> = {
+  list_delivery_demands: '查询配送需求', get_delivery_demand: '查看需求详情', get_vehicle_attendance: '查询车辆出勤',
+  list_drivers: '查询司机与排班', list_vehicles: '查询车辆', list_transport_tasks: '查询运输任务',
+  get_dispatch_plan_detail: '查看派车方案', list_dispatch_plans: '查询方案版本',
+  validate_dispatch_plan: '校验派车规则', get_unassigned_demands: '查询未分配需求',
+  analyze_capacity: '分析配送运力', preview_dispatch_candidate: '预览派车候选',
+  propose_create_delivery_demand: '创建配送需求', create_delivery_demands: '批量创建配送需求',
+  generate_dispatch_draft: '生成派车草稿', publish_dispatch_plan: '发布派车方案',
+  search_knowledge_base: '检索知识库', get_daily_exceptions: '查询当日异常',
+  list_exception_cases: '查询异常工单', cancel_dispatch_plan: '取消方案', move_delivery_demand: '移动需求',
+}
+
 </script>
 
 <template>
@@ -51,25 +63,48 @@ const nodes: Record<string, string> = {
       </button>
       <ol v-if="execution.plan.length">
         <li v-for="step in execution.plan" :key="step.id">
-          {{ step.id }} · {{ step.tool }}
+          {{ tools[step.tool] || step.tool }}
           <span v-if="step.depends_on.length">（依赖 {{ step.depends_on.join('、') }}）</span>
           <strong v-if="step.requires_confirmation"> · 需人工确认</strong>
         </li>
       </ol>
       <ul class="execution-events">
         <li v-for="(event, index) in execution.events" :key="index">
-          {{ nodes[event.node] ?? event.node }}
-          <span v-if="event.step_id"> · {{ event.step_id }} / {{ event.tool }}</span>
-          — {{ states[event.status] ?? event.status }}
-          <span v-if="event.parallel_group">（并行组 {{ event.parallel_group }}）</span>
-          <span v-if="event.elapsed_ms"> · {{ Math.round(event.elapsed_ms) }} ms</span>
-          <span v-if="event.error_code" class="execution-error"> · {{ event.error_code }}</span>
-          <span v-if="event.error_category" class="execution-error"> · {{ event.error_category }}</span>
-          <span v-if="(event.max_attempts ?? 1) > 1"> · 第 {{ event.attempt ?? 1 }}/{{ event.max_attempts }} 次尝试</span>
-          <span v-if="(event.retry_delay_ms ?? 0) > 0"> · 等待 {{ event.retry_delay_ms }} ms</span>
-          <span v-if="event.result_summary && Object.keys(event.result_summary).length"> · 结果 {{ JSON.stringify(event.result_summary) }}</span>
+          <details>
+            <summary>
+              {{ event.tool ? (tools[event.tool] || event.tool) : (nodes[event.node] ?? event.node) }}
+              · {{ states[event.status] ?? event.status }}
+              <span v-if="event.elapsed_ms != null"> · {{ Math.round(event.elapsed_ms) }} ms</span>
+            </summary>
+            <small v-if="event.timestamp">{{ new Date(event.timestamp).toLocaleTimeString() }}</small>
+            <p v-if="event.tool" class="execution-meta">{{ event.tool }}</p>
+            <p v-if="event.input_fields?.length">参数字段 {{ event.input_fields.join('、') }}</p>
+            <dl v-if="event.parameters && Object.keys(event.parameters).length">
+              <template v-for="(value, key) in event.parameters" :key="key">
+                <dt>{{ key }}</dt><dd>{{ value }}</dd>
+              </template>
+            </dl>
+            <p v-if="event.parallel_group">并行组 {{ event.parallel_group }}</p>
+            <p v-if="event.error_code || event.error_category" class="execution-error">{{ event.error_code }} {{ event.error_category }}</p>
+            <p v-if="(event.retry_delay_ms ?? 0) > 0">等待 {{ event.retry_delay_ms }} ms</p>
+            <p v-if="(event.max_attempts ?? 1) > 1">第 {{ event.attempt ?? 1 }}/{{ event.max_attempts }} 次尝试</p>
+            <dl v-if="event.result_summary && Object.keys(event.result_summary).length">
+              <template v-for="(value, key) in event.result_summary" :key="key">
+                <dt>{{ key }}</dt><dd>{{ value }}</dd>
+              </template>
+            </dl>
+          </details>
         </li>
       </ul>
+      <details v-if="execution.model_calls?.length">
+        <summary>模型调用 · {{ execution.model_calls.length }} 次</summary>
+        <dl v-for="(call, index) in execution.model_calls" :key="index">
+          <dt>{{ call.model || '模型名称未记录' }}</dt><dd>{{ call.phase }} · {{ states[call.status] || call.status }} · {{ call.elapsed_ms }} ms</dd>
+          <dt>输入 Token</dt><dd>{{ call.input_tokens ?? '未上报' }}</dd>
+          <dt>输出 Token</dt><dd>{{ call.output_tokens ?? '未上报' }}</dd>
+          <dt>总 Token</dt><dd>{{ call.total_tokens ?? '未上报' }}</dd>
+        </dl>
+      </details>
       <section v-if="execution.final_message" class="execution-result" aria-label="执行结果">
         <strong>执行结果</strong>
         <p>{{ execution.final_message }}</p>
@@ -79,7 +114,9 @@ const nodes: Record<string, string> = {
 </template>
 
 <style scoped>
-.execution-panel { max-height: 280px; overflow: auto; border-top: 1px solid #e4eaf2; padding: 10px 18px; background: #f6f9fd; font-size: 13px; }
+.execution-panel { overflow-wrap: anywhere; border-top: 1px solid #e4eaf2; padding: 10px 18px; background: #f6f9fd; font-size: 13px; }
+dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 6px; }
+dd { margin: 0; }
 summary { cursor: pointer; font-weight: 600; }
 .execution-meta { color: #64748b; overflow-wrap: anywhere; }
 .execution-events { padding-left: 20px; line-height: 1.8; }

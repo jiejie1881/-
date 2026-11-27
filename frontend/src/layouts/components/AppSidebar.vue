@@ -14,7 +14,6 @@ import {
   DocumentChecked,
   ChatDotRound,
 } from '@element-plus/icons-vue'
-import { storeToRefs } from 'pinia'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
@@ -24,7 +23,8 @@ import { useAuthStore } from '@/stores/auth'
 const route = useRoute()
 const appStore = useAppStore()
 const authStore = useAuthStore()
-const { sidebarCollapsed } = storeToRefs(appStore)
+const props = defineProps<{ expanded?: boolean }>()
+const sidebarCollapsed = computed(() => appStore.sidebarCollapsed && !props.expanded)
 
 const activeMenu = computed(() => {
   if (route.name === 'dispatch-plan-detail') {

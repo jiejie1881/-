@@ -10,7 +10,7 @@ class CancellationCapability(str, Enum):
 
 
 PROCESS_READ_TOOLS = frozenset({
-    'list_delivery_demands', 'get_vehicle_attendance', 'list_dispatch_plans',
+    'list_delivery_demands', 'get_delivery_demand', 'get_vehicle_attendance', 'list_dispatch_plans',
     'get_dispatch_plan_detail', 'get_unassigned_demands', 'validate_dispatch_plan',
     'list_vehicles', 'list_drivers', 'list_transport_tasks', 'get_daily_exceptions',
     'list_exception_cases', 'analyze_capacity', 'preview_dispatch_candidate',

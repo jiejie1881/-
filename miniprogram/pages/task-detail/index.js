@@ -1,5 +1,6 @@
 const service = require('../../services/task')
 const auth = require('../../utils/auth')
+const { chinaBusinessDateTime } = require('../../utils/business-clock')
 
 Page({
   data: { taskId: 0, task: null, unprocessedCount: 0, canComplete: false, loading: false, operating: false, error: '' },
@@ -13,6 +14,7 @@ Page({
       task.stops = await Promise.all(task.stops.map(async stop => {
         await service.hydrateProofs(stop)
         stop.proof_urls = stop.proofs.map(proof => proof.full_url).filter(Boolean)
+        stop.signed_at_text = chinaBusinessDateTime(stop.signed_at)
         return stop
       }))
       if (version !== auth.getSessionVersion()) return

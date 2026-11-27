@@ -162,7 +162,7 @@ onBeforeUnmount(() => { epoch++ })
     <el-card v-if="result" class="panel">
       <h2>影子结果：{{ result.status === 'SUCCESS' ? '规划完成' : result.status === 'REJECTED' ? '规则拒绝' : '规划受阻' }}</h2>
       <el-alert :title="reason(result.reason_code)" :type="result.status === 'SUCCESS' ? 'success' : 'warning'" :closable="false" />
-      <p>{{ result.message }}｜校验 {{ result.validation?.is_valid ? '通过' : '未通过' }}｜生成 {{ result.generation_count }} 次、修正 {{ result.revision_count }} 次｜耗时 {{ result.elapsed_ms.toFixed(0) }} ms</p>
+      <p>{{ result.message }}｜校验 <template v-if="result.validation">{{ result.validation.is_valid ? '通过' : '未通过' }}</template><template v-else>未执行</template>｜生成 {{ result.generation_count }} 次、修正 {{ result.revision_count }} 次｜耗时 {{ result.elapsed_ms.toFixed(0) }} ms</p>
       <p>快照核验：{{ result.freshness_checked ? '已执行' : '未执行' }}；{{ result.stale_context ? '已过期，请重新读取' : '未标记过期' }}。运行编号 {{ result.run_id }} 仅用于本次诊断。</p>
       <el-button v-if="result.status === 'SUCCESS' && result.validation?.is_valid && result.acceptance_receipt && !result.stale_context && !savedPlanId"
         type="primary" :loading="saving" :disabled="running || !auth.canOperate" @click="saveDraft">采纳为正式草稿</el-button>
@@ -184,8 +184,9 @@ onBeforeUnmount(() => { epoch++ })
         </el-table>
       </template>
       <h3>确定性规则校验</h3>
-      <p>已分配 {{ result.validation?.assigned_count ?? 0 }} 笔；未分配 {{ result.validation?.unassigned_count ?? 0 }} 笔；{{ result.validation?.is_valid ? '所有业务约束已通过' : '存在未通过的约束' }}。</p>
-      <el-table :data="result.validation?.violations ?? []" empty-text="无违规项"><el-table-column prop="violation_code" label="错误码" /><el-table-column prop="message" label="规则说明" /></el-table>
+      <p v-if="result.validation">已分配 {{ result.validation.assigned_count }} 笔；未分配 {{ result.validation.unassigned_count }} 笔；{{ result.validation.is_valid ? '所有业务约束已通过' : '存在未通过的约束' }}。</p>
+      <p v-else>确定性规则校验未执行（{{ reason(result.reason_code) }}），不能判定为通过或失败。</p>
+      <el-table :data="result.validation?.violations ?? []" :empty-text="result.validation ? '无违规项' : '确定性校验未执行，不判定为通过'" ><el-table-column prop="violation_code" label="错误码" /><el-table-column prop="message" label="规则说明" /></el-table>
       <h3>生成与修正记录</h3>
       <div v-for="attempt in result.attempts" :key="attempt.generation" class="attempt">
         第 {{ attempt.generation }} 次：{{ attempt.validation.is_valid ? '通过' : '拒绝' }}；{{ attempt.validation.violations.map(v => `${v.violation_code}：${v.message}`).join('；') || '无违规' }}

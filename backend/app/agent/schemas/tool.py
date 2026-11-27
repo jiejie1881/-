@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date as Date
+from decimal import Decimal
 from typing import Any, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
-from app.domain.enums import DeliveryPeriod
+from app.domain.enums import DeliveryPeriod, DeliveryPriority
 from app.domain.permissions import Permission
 from app.schemas.common import PaginationParams
 
@@ -90,6 +91,54 @@ class CancelDispatchPlanArgs(PlanIdToolArgs):
     pass
 
 
+class ProposeCreateDeliveryDemandArgs(StrictToolArgs):
+    """Only the business fields the delivery-demand DTO really supports."""
+
+    origin: str | None = Field(default=None, max_length=100, description="原话中明确给出的发货仓库名称")
+    date: Date = Field(
+        description="配送需求日期，格式YYYY-MM-DD；用户未说明日期时必须追问，不得猜测"
+    )
+    period: DeliveryPeriod = Field(description="配送时段：MORNING=上午，AFTERNOON=下午")
+    quantity: Decimal = Field(
+        gt=0,
+        max_digits=12,
+        decimal_places=2,
+        description=(
+            "配送数量，单位为千克(kg)，必须在0到10位整数2位小数范围内；"
+            "用户以箱、托、件等其它单位描述时必须追问换算后的千克数量，不得自行换算"
+        ),
+    )
+    store_id: int | None = Field(
+        default=None,
+        gt=0,
+        description="已知门店ID（正整数）；与store_name二选一，不得编造",
+    )
+    store_name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="用户原话中的门店名称，例如“梅溪湖中央店”；与store_id二选一，由后端精确匹配，不得编造",
+    )
+    priority: DeliveryPriority = Field(
+        default=DeliveryPriority.NORMAL,
+        description="优先级：NORMAL=普通，HIGH=高，URGENT=紧急",
+    )
+    remark: str | None = Field(
+        default=None,
+        max_length=200,
+        description=(
+            "用户提出的其它要求原文，例如“上午10点前送达”。系统未对该类要求建模，"
+            "只会原样记录并提示人工安排，不得声称已自动保障；没有此类要求时省略"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def require_single_store_reference(self) -> "ProposeCreateDeliveryDemandArgs":
+        if (self.store_id is None) == (self.store_name is None):
+            raise ValueError("store_id与store_name必须且只能提供一个")
+        return self
+
+
 class SearchKnowledgeBaseArgs(StrictToolArgs):
     knowledge_base_id: int | None = Field(default=None, gt=0, description="可选知识库ID；服务端按当前用户校验权限")
     query: str = Field(
@@ -163,6 +212,40 @@ class AgentToolDefinition(BaseModel):
         }
 
 
+class CreateDeliveryDemandBatchArgs(StrictToolArgs):
+    demands: list[ProposeCreateDeliveryDemandArgs] = Field(min_length=2, max_length=20)
+
+
+class GenerateDispatchDraftArgs(StrictToolArgs):
+    date: Date = Field(description="单个配送日期。系统按日编制方案，请勿合并跨日期需求")
+
+
+class PublishDispatchPlanArgs(StrictToolArgs):
+    plan_id: int = Field(gt=0, description="工具返回或用户提供的真实方案编号")
+
+
+CREATE_DEMAND_BATCH_DEFINITION = AgentToolDefinition(
+    name="create_delivery_demands",
+    description="一次审批创建2至20条配送需求，全部成功才提交。缺少任何一条的门店、日期、时段或公斤数，先向用户确认。",
+    arguments_schema=CreateDeliveryDemandBatchArgs,
+    read_only=False, requires_confirmation=True, required_permission=Permission.OPERATIONS_WRITE,
+)
+
+GENERATE_DISPATCH_DRAFT_DEFINITION = AgentToolDefinition(
+    name="generate_dispatch_draft",
+    description="对指定日期使用现有贪心派车规则生成候选，展示实际车辆、司机、路线及未分配原因，确认后将该候选保存为派车草稿。",
+    arguments_schema=GenerateDispatchDraftArgs,
+    read_only=False, requires_confirmation=True, required_permission=Permission.AGENT_DRAFT_ACCEPT,
+)
+
+PUBLISH_DISPATCH_PLAN_DEFINITION = AgentToolDefinition(
+    name="publish_dispatch_plan",
+    description="为指定 Agent 草稿申请发布审批。用户必须点击确认。确认前后都会检查方案及业务快照。",
+    arguments_schema=PublishDispatchPlanArgs,
+    read_only=False, requires_confirmation=True, required_permission=Permission.AGENT_PLAN_PUBLISH,
+)
+
+
 LIST_DELIVERY_DEMANDS_DEFINITION = AgentToolDefinition(
     name="list_delivery_demands",
     description=(
@@ -196,7 +279,7 @@ LIST_DISPATCH_PLANS_DEFINITION = AgentToolDefinition(
 GET_DISPATCH_PLAN_DETAIL_DEFINITION = AgentToolDefinition(
     name="get_dispatch_plan_detail",
     description=(
-        "根据方案ID查询派车方案详情，包括车辆任务、趟次、线路、门店需求和未分配需求。"
+        "根据方案ID查询车辆、司机、线路、需求及到店、签收、失败原因和回单审核状态。"
         "不能调整或发布方案。"
     ),
     arguments_schema=GetDispatchPlanDetailArgs,
@@ -251,4 +334,22 @@ SEARCH_KNOWLEDGE_BASE_DEFINITION = AgentToolDefinition(
         "不得用于查询当日配送需求、车辆出勤、派车方案等实时数据。"
     ),
     arguments_schema=SearchKnowledgeBaseArgs,
+)
+
+PROPOSE_CREATE_DELIVERY_DEMAND_DEFINITION = AgentToolDefinition(
+    name="propose_create_delivery_demand",
+    description=(
+        "申请为某个门店创建一条配送需求。该操作只生成待人工确认的操作，"
+        "不会立即写入需求表，用户确认后由后端创建。"
+        "date、period、quantity、门店(store_name或store_id)是必填业务信息："
+        "用户没有明确说出其中任何一项时，必须先向用户追问，禁止猜测或编造门店、日期、时段和数量。"
+        "数量单位固定为千克kg；用户用箱、托、件等单位描述时，必须追问换算后的千克数，禁止自行换算。"
+        "用户提到的其它要求（例如上午10点前送达）只能原样写入remark，"
+        "系统没有对这类要求建模，不得声称会自动保障，需提示用户人工安排。"
+        "货物分类与温控匹配功能已停用，禁止传入或推断分类、常温、冷链、温度等字段。"
+    ),
+    arguments_schema=ProposeCreateDeliveryDemandArgs,
+    read_only=False,
+    requires_confirmation=True,
+    required_permission=Permission.OPERATIONS_WRITE,
 )

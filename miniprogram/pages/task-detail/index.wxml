@@ -8,7 +8,7 @@
       <view class="row"><view class="stop-name">{{item.store_name}}</view><view class="stop-status status-{{item.delivery_status}}">{{item.delivery_status === 'PENDING' ? '待配送' : item.delivery_status === 'ARRIVED' ? '已到店' : item.delivery_status === 'SIGNED' ? '已签收' : '配送失败'}}</view></view>
       <view class="subtle">{{item.address || '未填写地址'}}</view>
       <view class="goods">货量 {{item.quantity}} kg · {{item.priority}}</view>
-      <view wx:if="{{item.delivery_status === 'SIGNED'}}" class="result-info">签收人：{{item.receiver_name}}<text wx:if="{{item.signed_at}}"> · {{item.signed_at}}</text></view>
+      <view wx:if="{{item.delivery_status === 'SIGNED'}}" class="result-info">签收人：{{item.receiver_name}}<text wx:if="{{item.signed_at_text}}"> · {{item.signed_at_text}}（北京时间）</text></view>
       <view wx:if="{{item.delivery_status === 'FAILED'}}" class="result-info failed">原因：{{item.failure_reason}}<text wx:if="{{item.driver_remark}}"> · {{item.driver_remark}}</text></view>
       <view wx:if="{{item.proofs.length}}" class="proofs">
         <view wx:for="{{item.proofs}}" wx:for-item="proof" wx:key="id">
